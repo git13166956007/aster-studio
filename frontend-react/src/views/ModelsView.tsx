@@ -164,7 +164,7 @@ export default function ModelsView() {
               }}
             >
               <Plus />
-              Grok (xAI) 预设
+              Grok (xAI) Preset
             </Button>
             <Button
               onClick={() => {
@@ -205,13 +205,13 @@ export default function ModelsView() {
             <Label htmlFor="model-id">Model ID</Label>
             <Input
               id="model-id"
-              placeholder={form.provider === "xai" ? "e.g. grok-3" : undefined}
+              placeholder={form.provider === "xai" ? "e.g. grok-4.7" : undefined}
               value={form.model}
               onChange={(event) => update({ model: event.target.value })}
             />
             {form.provider === "xai" ? (
               <p className="text-xs text-muted-foreground">
-                请填写你 xAI 账户可用的模型 ID（如 grok-3、grok-4，可通过 GET https://api.x.ai/v1/models 查询）。Vision 默认关闭，仅在确认所选模型支持图像输入后开启。
+                请填写你 xAI 账户可用的模型 ID（例如 grok-4.7，具体以账户可用模型为准，可通过 GET https://api.x.ai/v1/models 查询）。Vision 默认关闭，仅在确认所选模型支持图像输入后开启。
               </p>
             ) : null}
           </div>

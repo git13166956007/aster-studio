@@ -63,17 +63,19 @@ Aster Studio 内置了 `xai` 模型供应商预设，直接复用现有的 OpenA
 
 前往 [xAI Console](https://console.x.ai/) 获取 API Key。请勿将真实密钥提交到仓库。
 
-### 2. 在界面中选择 Grok (xAI) 预设
+### 2. 在界面中选择 Grok (xAI) Preset
 
-打开 [http://localhost:5174](http://localhost:5174)，进入 **设置 → 模型**，点击 **Grok (xAI) 预设**（或在 **New Model** 中将 Provider 选择为 **Grok (xAI)**），确认以下字段：
+打开 [http://localhost:5174](http://localhost:5174)，进入 **设置 → 模型**，点击 **Grok (xAI) Preset**（或在 **New Model** 中将 Provider 选择为 **Grok (xAI)**），确认以下字段：
 
 - **Provider**：`xai`
 - **Base URL**：`https://api.x.ai/v1`
-- **Model ID**：手动填写你账户可用的模型 ID（例如 `grok-3` 或 `grok-4`；可用列表可通过 `GET https://api.x.ai/v1/models` 查询）
+- **Model ID**：手动填写你账户可用的模型 ID（例如 `grok-4.7`，具体以账户可用模型为准；可用列表可通过 `GET https://api.x.ai/v1/models` 查询）
 - **API Key**：填入你的 xAI API Key
 - **能力开关**：默认开启 `Streaming` 与 `Tools`；`Vision` 默认关闭，仅在确认所选模型支持图像输入后开启
 
 保存后点击 **Activate** 设为当前激活模型。
+
+![Grok (xAI) 模型预设配置页](docs/assets/aster-studio-grok-preset.png)
 
 ### 3. 通过环境变量配置（可选）
 
@@ -83,7 +85,7 @@ Aster Studio 内置了 `xai` 模型供应商预设，直接复用现有的 OpenA
 export ASTER_MODEL_PROVIDER=xai
 export XAI_API_KEY=your-xai-api-key
 export XAI_BASE_URL=https://api.x.ai/v1
-export XAI_MODEL=grok-3
+export XAI_MODEL=grok-4.7
 ```
 
 ### 4. 验证配置

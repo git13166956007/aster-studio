@@ -455,7 +455,7 @@ public class AsterRuntimeConfiguration {
         if (modelName == null || modelName.isBlank()) {
             if (isXai) {
                 String xaiModel = environment.getProperty("aster.xai.model", "");
-                modelName = xaiModel == null || xaiModel.isBlank() ? "grok-3" : xaiModel;
+                modelName = xaiModel == null || xaiModel.isBlank() ? "grok-4.7" : xaiModel;
             } else {
                 modelName = "deepseek-v4-flash";
             }

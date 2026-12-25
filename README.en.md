@@ -65,15 +65,17 @@ Create an API key in the [xAI Console](https://console.x.ai/). Do not commit rea
 
 ### 2. Select the Grok (xAI) preset in the UI
 
-Open [http://localhost:5174](http://localhost:5174), go to **Settings → Models**, click **Grok (xAI) 预设** (or choose **Grok (xAI)** in the Provider dropdown), and verify:
+Open [http://localhost:5174](http://localhost:5174), go to **Settings → Models**, click **Grok (xAI) Preset** (or choose **Grok (xAI)** in the Provider dropdown), and verify:
 
 - **Provider:** `xai`
 - **Base URL:** `https://api.x.ai/v1`
-- **Model ID:** enter a model ID enabled on your xAI account (for example, `grok-3` or `grok-4`; you can check available IDs via `GET https://api.x.ai/v1/models`)
+- **Model ID:** enter a model ID enabled on your xAI account (for example, `grok-4.7`; availability depends on your xAI account and can be checked via `GET https://api.x.ai/v1/models`)
 - **API Key:** your xAI API key
 - **Capabilities:** `Streaming` and `Tools` default to on; `Vision` defaults to off until you enable it for a vision-capable model
 
 Save the model and click **Activate**.
+
+![Grok (xAI) model preset configuration](docs/assets/aster-studio-grok-preset.png)
 
 ### 3. Configure via environment variables (optional)
 
@@ -83,7 +85,7 @@ You can also export placeholders before starting the backend (see [.env.example]
 export ASTER_MODEL_PROVIDER=xai
 export XAI_API_KEY=your-xai-api-key
 export XAI_BASE_URL=https://api.x.ai/v1
-export XAI_MODEL=grok-3
+export XAI_MODEL=grok-4.7
 ```
 
 ### 4. Verify the configuration

@@ -72,7 +72,7 @@ class XaiGrokProviderTest {
         ModelRouter router = new ModelRouter(registry, mapper);
         assertTrue(registry.providerIds().contains("xai"));
 
-        ModelProfile profile = registry.create("Grok (xAI)", "xai", baseUrl, "grok-3",
+        ModelProfile profile = registry.create("Grok (xAI)", "xai", baseUrl, "grok-4.7",
                 MOCK_API_KEY, "", 0, true, true, true, true, false, 128000,
                 null, null, null, null, null, 30, null, null, "disabled", null, null);
 
@@ -82,7 +82,7 @@ class XaiGrokProviderTest {
         assertEquals("/v1/chat/completions", pathRef.get());
         assertEquals("Bearer " + MOCK_API_KEY, authRef.get());
         JsonNode requestJson = mapper.readTree(bodyRef.get());
-        assertEquals("grok-3", requestJson.path("model").asText());
+        assertEquals("grok-4.7", requestJson.path("model").asText());
         assertFalse(requestJson.path("stream").asBoolean());
     }
 
@@ -111,7 +111,7 @@ class XaiGrokProviderTest {
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
         ModelRegistry registry = newRegistry();
         ModelRouter router = new ModelRouter(registry, mapper);
-        ModelProfile profile = registry.create("Grok (xAI)", "xai", baseUrl, "grok-3",
+        ModelProfile profile = registry.create("Grok (xAI)", "xai", baseUrl, "grok-4.7",
                 MOCK_API_KEY, "", 0, true, true, true, true, false, 128000,
                 null, null, null, null, null, 30, null, null, "disabled", null, null);
 
@@ -141,12 +141,12 @@ class XaiGrokProviderTest {
     @Test
     void handlesMissingApiKeyAndInvalidBaseUrl() {
         assertThrows(ModelConfigurationException.class, () ->
-                new OpenAiCompatibleChatModel(mapper, "xai", "ftp://api.x.ai/v1", MOCK_API_KEY, "grok-3", "", 0));
+                new OpenAiCompatibleChatModel(mapper, "xai", "ftp://api.x.ai/v1", MOCK_API_KEY, "grok-4.7", "", 0));
         assertThrows(ModelConfigurationException.class, () ->
-                new OpenAiCompatibleChatModel(mapper, "xai", "not-a-url", MOCK_API_KEY, "grok-3", "", 0));
+                new OpenAiCompatibleChatModel(mapper, "xai", "not-a-url", MOCK_API_KEY, "grok-4.7", "", 0));
 
         OpenAiCompatibleChatModel model = new OpenAiCompatibleChatModel(
-                mapper, "xai", "https://api.x.ai/v1", "", "grok-3", "", 0);
+                mapper, "xai", "https://api.x.ai/v1", "", "grok-4.7", "", 0);
         ModelConfigurationException exception = assertThrows(ModelConfigurationException.class, () ->
                 model.complete(List.of(ChatMessage.user("hi")), List.of()));
         assertTrue(exception.getMessage().contains("API key is not configured"));
@@ -229,7 +229,7 @@ class XaiGrokProviderTest {
         ModelRouter router = new ModelRouter(registry, mapper);
         router.setAttachmentService(attachments);
 
-        ModelProfile noVision = registry.create("Grok No Vision", "xai", baseUrl, "grok-3",
+        ModelProfile noVision = registry.create("Grok No Vision", "xai", baseUrl, "grok-4.7",
                 MOCK_API_KEY, "", 0, true, false, true, true, false, 128000,
                 null, null, null, null, null, 30, null, null, "disabled", null, null);
         ModelProfile withVision = registry.create("Grok Vision", "xai", baseUrl, "grok-vision-mock",
