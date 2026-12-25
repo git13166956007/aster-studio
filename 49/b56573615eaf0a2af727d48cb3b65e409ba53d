@@ -1,0 +1,37 @@
+README.en.md
+  s_615877a3e7f496::t_9d626486e5959d 11,14,16,58-98,108,119,122,130,138
+docs/runtime-reference.en.md
+  s_615877a3e7f496::t_fe8d35ec329332 19-28,170-172,208,213,263-268,322
+docs/runtime-roadmap.en.md
+  s_615877a3e7f496::t_9d626486e5959d 5,11,18-20
+docs/runtime-reference.md
+  s_615877a3e7f496::t_1c02251abff7e8 19-28,170-172,208,213,263-268,322
+README.md
+  s_615877a3e7f496::t_9d626486e5959d 11,14,16,58-98,108,119,122,130,138
+docs/runtime-roadmap.md
+  s_615877a3e7f496::t_9d626486e5959d 5,11,18-20
+docs/architecture.en.md
+  s_615877a3e7f496::t_9d626486e5959d 35,55-56,59-64,73
+  s_615877a3e7f496::t_8574205627405d 74
+docs/architecture.md
+  s_615877a3e7f496::t_9d626486e5959d 35,55-56,59-64,73
+  s_615877a3e7f496::t_43beda21fd9f7c 74
+docs/workspace-markdown-memory.md
+  s_615877a3e7f496::t_9d626486e5959d 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "49b56573615eaf0a2af727d48cb3b65e409ba53d",
+  "prompts": {},
+  "sessions": {
+    "s_615877a3e7f496": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29d23-832f-7323-b435-fab710e6592b",
+        "model": "deepseek-v4-1-flash-261214"
+      },
+      "human_author": "sherlock <sherlock09271207@gmail.com>"
+    }
+  }
+}
