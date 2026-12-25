@@ -1,6 +1,6 @@
 # Aster Studio
 
-[简体中文](README.md) | **English**
+[Chinese](README.md) | **English**
 
 Aster Studio is a local AI agent workspace built on a Java Agent Runtime. It provides chat, model and tool management, run history, and planning.
 
