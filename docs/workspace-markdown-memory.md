@@ -1,6 +1,6 @@
 # Workspace Markdown 记忆方案
 
-> 实现状态：本文其余内容是设计讨论，并非全部已经实现的目录或能力。当前版本将工作区记忆正文保存在 `<workspace>/MEMORY.md`，用户个人记忆保存在独立的 tenant/user 目录中。启用 MariaDB 持久化时，数据库保存记忆元数据及待同步操作；记忆正文以 Markdown 为准。多主题文件、语义合并和向量检索仍属于后续方案。当前运行配置与接口请以 `runtime-reference.md` 为准。
+> 更新日期：2026-12-23。实现状态：当前版本已将工作区长期记忆正文保存在 `<workspace>/MEMORY.md`，个人记忆保存在 `ASTER_USER_MEMORY_ROOT` 下按租户和用户隔离的 `MEMORY.md` 中；模型通过 `memory_outline`、`memory_read`、`memory_search`、`user_memory_read` 和 `user_memory_search` 渐进读取，前端支持字符分页和版本冲突检查。启用 MariaDB 持久化时，数据库保存记忆元数据、索引和待同步操作；记忆正文以 Markdown 为准。本文其余内容仍是多主题文件、语义合并和向量检索等后续设计讨论，并非全部已经实现的能力。当前运行配置与接口请以 `runtime-reference.md` 为准。
 
 ## 1. 结论
 

@@ -867,7 +867,8 @@ public final class AsterController {
         } catch (ResponseStatusException exception) {
             throw exception;
         } catch (Exception exception) {
-            return new ModelTestResponse(id, false, exception.getMessage(), null);
+            return new ModelTestResponse(id, false,
+                    io.github.git13166956007.aster.agent.FailureMessage.describe(exception), null);
         }
     }
 

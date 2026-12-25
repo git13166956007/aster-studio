@@ -152,7 +152,7 @@ public final class ModelRouter implements ChatModel {
             for (var file : message.attachments()) {
                 if (file.image()) {
                     if (!profile.supportsVision()) throw new ModelConfigurationException("当前模型未启用图片识别，请切换到支持视觉的模型");
-                    if (!java.util.Set.of("deepseek", "openai", "openai_compatible").contains(profile.provider()))
+                    if (!java.util.Set.of("deepseek", "openai", "openai_compatible", "xai").contains(profile.provider()))
                         throw new ModelConfigurationException("当前模型提供商尚不支持图片附件");
                     images.add(attachments.dataUrl(file));
                 } else {
@@ -211,7 +211,7 @@ public final class ModelRouter implements ChatModel {
         if (!java.util.Set.of("none", "minimal", "low", "medium", "high", "xhigh", "max").contains(effort)) {
             throw new IllegalArgumentException("unsupported reasoning effort: " + effort);
         }
-        if (!java.util.Set.of("openai", "openai_compatible", "deepseek").contains(profile.provider())) {
+        if (!java.util.Set.of("openai", "openai_compatible", "deepseek", "xai").contains(profile.provider())) {
             throw new IllegalArgumentException("model provider does not support per-request reasoning effort: " + profile.provider());
         }
         try {
@@ -287,6 +287,23 @@ public final class ModelRouter implements ChatModel {
             @Override
             public String id() {
                 return "openai_compatible";
+            }
+
+            @Override
+            public ChatModel create(ModelProfileData profile, ObjectMapper mapper) {
+                return openAi(profile, mapper);
+            }
+
+            @Override
+            public List<ModelCatalogEntry> listModels(ModelProfileData profile, String requestApiKey,
+                                                      ObjectMapper mapper) throws Exception {
+                return openAiClient(profile, mapper).listModels(requestApiKey);
+            }
+        });
+        registry.registerProvider(new ModelProvider() {
+            @Override
+            public String id() {
+                return "xai";
             }
 
             @Override

@@ -16,6 +16,16 @@ curl -N -X POST http://localhost:18080/api/v1/chat/stream \
   -d '{"message":"请调用 time_now 工具，然后告诉我当前时间。"}'
 ```
 
+### 工作空间分组
+
+前端左侧栏按工作空间分组显示会话。点击工作空间行切换当前工作空间，点击箭头单独展开或折叠分组；工作空间旁的 `+` 调用 `POST /api/v1/conversations`，在指定工作空间创建新会话，不依赖全局“当前工作空间”的竞态选择。新会话初始标题为“新会话”，首条用户消息会补全默认标题；用户显式重命名后不会被覆盖。旧会话没有 `workspaceId` 时显示在“未归属”分组，不会自动迁移；当前用户无权访问的工作空间及其会话不会显示。会话创建后保留其 `workspaceId`，后续对话继续沿用该绑定；切换当前工作空间只改变后续新建会话和工具上下文，不会改写已有会话归属。
+
+### 消息重试与回答版本
+
+聊天消息的回答操作提供“重新生成回答”，点击后直接启动重试流，不会清空输入框草稿，也不会删除原回答。重试以目标用户消息之前的事件构建历史，保留目标用户消息并创建独立分支；后续消息只留在原会话，因此旧回答和原会话上下文都不会被覆盖。重试使用当前选择的模型、Agent、模式、权限和记忆配置；历史会话没有保存当时的完整系统提示、记忆和工具配置时，不能逐字还原旧配置。
+
+重试接口为 `POST /api/v1/conversations/{id}/messages/{eventId}/retry/stream`，版本列表为 `GET /api/v1/conversations/{id}/messages/{eventId}/versions`。`ready` 事件会返回分支 `conversationId`、`questionEventId` 和 `runId`；客户端据此前切到分支。`aster_retry_version` 将原始问题事件与同一问题的所有重试分支关联，版本列表会过滤无权访问或工作空间不一致的分支。删除会话时会清理其版本关联。重试请求 ID 必须是 UUID；重复提交相同请求 ID 会恢复已有运行，不同参数复用同一请求 ID 会返回冲突。目标问题或更早历史包含附件时当前会返回 `400`，因为分支附件尚未拥有独立的生命周期。已有活跃 Run 时会返回冲突，需等待其结束。
+
 ## 模型与推理
 
 ### 持久化开关
@@ -157,7 +167,9 @@ Sub-agent Profile 管理接口为 `GET/POST/PATCH/DELETE /api/v1/sub-agents`。�
 
 记忆接口为 `GET /api/v1/memories`、`GET /api/v1/memories/search`、`POST /api/v1/memories` 和 `DELETE /api/v1/memories/{id}`。记忆按 `namespace + subjectKey` 隔离，当前聊天会以 `conversation + conversationId` 自动检索相关记忆并注入系统上下文；前端设置中的记忆页面可以添加和删除记忆。设置 `ASTER_MEMORY_AUTO_EXTRACT_ENABLED=true` 后，每次完成聊天会用模型提取少量持久化事实/偏好，自动过滤疑似密钥、密码和短期任务信息并去重；提取失败不会影响聊天结果。
 
-工作区记忆保存在工作区根目录 `MEMORY.md`，用户记忆独立按租户和用户保存。前端按字符分页编辑，单页最多 4000 个 UTF-16 单元，并使用文档版本检查冲突；字符分页以流式方式读取，只在内存中保留请求页，但为计算文档哈希和字符总数，每次仍会扫描整个文件（上限 2 MB）。编辑操作仍会读取完整文件。内置存储的上下文原文搜索、回源和模型窗口以事件页扫描，单个超长事件仍需完整解码；普通会话搜索仍存在全量读取路径。插件存储必须提供稳定的会话生命周期标识，默认分页实现可能仍会全量读取。应用通过同一 MariaDB 工作区锁串行化托管记忆编辑和恢复，但外部编辑器或沙箱命令不参与该锁，可能产生并发冲突。服务整体仍仅支持单实例部署。
+工作区记忆保存在工作区根目录 `MEMORY.md`，用户记忆独立按租户和用户保存在 `ASTER_USER_MEMORY_ROOT`（默认 `~/.aster/users`）下。启用 MariaDB 时，`aster_memory` 保存记忆记录、来源和作用域等元数据，工作区目录下的 `.MEMORY.index.jsonl` 与 `.MEMORY.outbox.json` 保存索引和待同步操作；可读的 Markdown 正文仍是长期知识的主要载体。工作区和用户记忆分别通过 `GET/PUT /api/v1/workspaces/{id}/memory`、`.../memory/characters`、`.../memory/range` 和 `GET/PUT /api/v1/users/me/memory`、`.../memory/characters`、`.../memory/range` 读写，工作区还提供 `POST /api/v1/workspaces/{id}/memory/reindex` 重建索引。
+
+记忆不会默认整份注入模型上下文。Agent 可用 `memory_outline`、`memory_read`、`memory_search` 按标题、字符页或关键词定位工作区 `MEMORY.md`，用 `user_memory_read`、`user_memory_search` 读取用户偏好；`skill_read_resource` 可按字节页读取已启用 Skill 的资源。前端按字符分页编辑，单页最多 4000 个 UTF-16 单元，并使用文档版本检查冲突；字符分页以流式方式读取，只在内存中保留请求页，但为计算文档哈希和字符总数，每次仍会扫描整个文件（上限 2 MB）。编辑操作仍会读取完整文件。内置存储的上下文原文搜索、回源和模型窗口以事件页扫描，单个超长事件仍需完整解码；普通会话搜索仍存在全量读取路径。插件存储必须提供稳定的会话生命周期标识，默认分页实现可能仍会全量读取。应用通过同一 MariaDB 工作区锁串行化托管记忆编辑和恢复，但外部编辑器或沙箱命令不参与该锁，可能产生并发冲突。服务整体仍仅支持单实例部署。
 
 为避免浏览器文本框改变原有换行，包含 CRLF 的记忆页面在前端只读；如需编辑，可用外部编辑器处理。非 UTF-8 记忆文件会被拒绝读取，以免替换非法字节后再写回造成损坏。
 
@@ -193,11 +205,12 @@ MariaDB 保留策略清除过期会话内容和事件后，会保留不含标题
 
 | 操作 | 接口 |
 | --- | --- |
+| 创建会话并绑定工作空间 | `POST /api/v1/conversations`，请求体 `{"workspaceId":"..."}` |
 | 列表 / 重命名 / 删除 | `GET/PATCH/DELETE /api/v1/conversations/{id}` |
 | 搜索 | `GET /api/v1/conversations/search?query=...` |
 | 工具管理 | `GET /api/v1/tools`, `PATCH /api/v1/tools/{name}` |
 
-删除会话会写入删除事件，使会话及其消息不再显示；会话事件不会因此立即物理删除。工具管理请求体示例为 `{"enabled":false}`。
+删除会话会写入删除事件，使会话及其消息不再显示；会话事件不会因此立即物理删除。工具管理请求体示例为 `{"enabled":false}`。`GET /api/v1/conversations` 返回的每条会话包含 `workspaceId`；左侧栏据此分组，未归属会话单独显示，不自动迁移到当前工作空间。
 
 ### 自定义工具与 MCP 恢复
 
@@ -246,6 +259,12 @@ export ASTER_WORKSPACE_PROCESS_SANDBOX_READ_ONLY_WORKSPACE=true
 `shell_exec` 默认启用，用于支持管道、重定向和完整 `sh -c` 语法的命令。它与 `workspace_exec`、Git 和 LSP 一样必须经过同一个 `WorkspaceSandbox`，默认在 Docker 中执行；执行目录必须位于当前 Workspace Profile 内，且工作区和当前用户都需要写入权限。每次调用都需要审批（`FULL_ACCESS` 显式放行时例外），并受 Workspace 超时和输出上限约束。Docker 或沙箱配置不可用时默认 fail-closed，不会退回宿主机。只有显式设置 `ASTER_WORKSPACE_PROCESS_SANDBOX_MODE=host` 和 `ASTER_WORKSPACE_PROCESS_SANDBOX_ALLOW_HOST_EXECUTION=true`，且未启用认证时才允许开发用途的宿主执行。
 
 沙箱挂载排除宿主工作区内的子挂载，Docker 无法保证时会拒绝执行。Git 与 LSP 检查无论工作区配置如何始终只读挂载；宿主开发模式也无法提供这两个检查工具。Java 诊断禁用注解处理器，Java 和 Python 的编译缓存写入临时目录。默认沙箱镜像不包含 Git 或语言工具链，使用对应功能需配置包含所需工具的可信沙箱镜像。
+
+### 宿主机进程与 JVM 诊断边界
+
+Docker 沙箱默认使用独立进程命名空间并关闭网络和 IPC，工作区只以 bind mount 形式暴露，因此容器内的 `ps`、`jps`、`jcmd`、`jstack` 或 `jstat` 看到的是沙箱进程，不能直接枚举或附加到宿主机上的 Java 进程。在 macOS 上使用 Docker Desktop 时，容器还运行在 Linux 虚拟机中，与 macOS 宿主进程进一步隔离；默认镜像也未必包含 JDK 诊断工具。当前运行时没有提供“宿主机 JVM 诊断”专用工具，因此 Agent 只能诊断沙箱内或挂载工作区内的文件和进程，不能把检查宿主机 JVM 当作现有 `shell_exec` 的能力。
+
+这不是通过放开通用宿主机 Shell 就能安全解决的问题。需要诊断宿主机 JVM 时，应由管理员另外提供受控诊断通道，例如限定进程、固定只读操作、审批、超时、输出上限和审计日志；线程栈或堆数据可能包含敏感信息，堆转储和对象直方图还可能影响目标进程。常规文件、构建和测试命令继续留在沙箱。宿主开发模式仅用于明确配置的开发环境，不能作为默认运行方式。
 
 ### 管理接口
 
@@ -300,7 +319,7 @@ enabled: true
 具体的 Agent 指令写在这里。启用后会追加到每次 Agent run 的 system prompt。
 ```
 
-Skills 管理接口为 `GET /api/v1/skills`、`PATCH /api/v1/skills/{id}` 和 `POST /api/v1/skills/refresh`，前端的 `MCP`、`Skills` 入口也可以直接管理它们。
+Skills 管理接口为 `GET /api/v1/skills`、`PATCH /api/v1/skills/{id}` 和 `POST /api/v1/skills/refresh`，前端的 `MCP`、`Skills` 入口也可以直接管理它们。外部 ZIP 包可通过 `POST /api/v1/skills/import/preview` 预览、通过 `POST /api/v1/skills/import?id=<id>` 导入（工作区 Skill 另传 `workspaceId`）；工作区 Skill 还可用 `POST /api/v1/skills/workspace?workspaceId=<id>` 直接创建，`POST /api/v1/skills/draft` 可生成待编辑草稿。
 
 Skills 页面支持 ZIP 预览和导入。服务端限制上传和解压体积、文件数量与路径；导入包默认禁用，必须审查后手动启用。归档内脚本不会因安装或读取而自动执行；资源可通过页面或 `skill_read_resource` 按字节分页读取，单个资源最多读取 2 MB。创建、修改和删除租户 Skill 需要租户管理员角色；工作区 Skill 需要工作区所有者或管理员，并只向可访问该工作区的用户显示。默认租户沿用原 `skills/`；其他租户及工作区使用隔离目录和启用状态。系统内置的 `create_skill` 是只读指引；页面创建向导可调用默认模型生成可编辑的草稿，用户确认保存后才写入文件。
 

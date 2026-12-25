@@ -11,12 +11,16 @@ server:
 
 aster:
   model:
-    provider: ${DEEPSEEK_PROVIDER:deepseek}
-    base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
-    api-key: ${DEEPSEEK_API_KEY:}
-    name: ${DEEPSEEK_MODEL:deepseek-v4-flash}
+    provider: ${ASTER_MODEL_PROVIDER:${DEEPSEEK_PROVIDER:deepseek}}
+    base-url: ${ASTER_MODEL_BASE_URL:${DEEPSEEK_BASE_URL:}}
+    api-key: ${ASTER_MODEL_API_KEY:${DEEPSEEK_API_KEY:}}
+    name: ${ASTER_MODEL_NAME:${DEEPSEEK_MODEL:}}
     proxy-host: ${DEEPSEEK_PROXY_HOST:}
     proxy-port: ${DEEPSEEK_PROXY_PORT:0}
+  xai:
+    api-key: ${XAI_API_KEY:}
+    base-url: ${XAI_BASE_URL:https://api.x.ai/v1}
+    model: ${XAI_MODEL:}
   persistence:
     enabled: ${ASTER_PERSISTENCE_ENABLED:true}
     jdbc-url: ${ASTER_DB_URL:jdbc:mariadb://127.0.0.1:3307/aster}
@@ -33,10 +37,10 @@ aster:
       provider: ${ASTER_KMS_PROVIDER:aws-secrets-manager}
       current-secret-id: ${ASTER_KMS_CURRENT_SECRET_ID:}
       current-secret-field: ${ASTER_KMS_CURRENT_SECRET_FIELD:secret}
-    previous-secret-id: ${ASTER_KMS_PREVIOUS_SECRET_ID:}
-    previous-secret-field: ${ASTER_KMS_PREVIOUS_SECRET_FIELD:secret}
-    region: ${ASTER_KMS_REGION:}
-    endpoint: ${ASTER_KMS_ENDPOINT:}
+      previous-secret-id: ${ASTER_KMS_PREVIOUS_SECRET_ID:}
+      previous-secret-field: ${ASTER_KMS_PREVIOUS_SECRET_FIELD:secret}
+      region: ${ASTER_KMS_REGION:}
+      endpoint: ${ASTER_KMS_ENDPOINT:}
     oidc:
       enabled: ${ASTER_OIDC_ENABLED:false}
       discovery-url: ${ASTER_OIDC_DISCOVERY_URL:}

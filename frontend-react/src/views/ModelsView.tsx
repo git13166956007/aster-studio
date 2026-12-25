@@ -18,6 +18,12 @@ import { Badge } from "@/components/ui/badge";
 import { api, type ModelSummary } from "@/utils/api";
 import { ConfirmDialog, PromptDialog } from "@/components/ConfirmDialog";
 
+const PROVIDER_DEFAULTS: Record<string, string> = {
+  deepseek: "https://api.deepseek.com",
+  openai: "https://api.openai.com/v1",
+  xai: "https://api.x.ai/v1",
+};
+
 const emptyForm = {
   name: "",
   provider: "openai_compatible",
@@ -34,6 +40,17 @@ const emptyForm = {
   requestOptionsJson: "",
   inputPricePerMillionTokens: "",
   outputPricePerMillionTokens: "",
+};
+
+const xaiPreset = {
+  ...emptyForm,
+  name: "Grok (xAI)",
+  provider: "xai",
+  baseUrl: PROVIDER_DEFAULTS.xai,
+  model: "",
+  supportsTools: true,
+  supportsStreaming: true,
+  supportsVision: false,
 };
 
 export default function ModelsView() {
@@ -136,16 +153,31 @@ export default function ModelsView() {
       <PageHeader
         title="Models"
         actions={
-          <Button
-            onClick={() => {
-              setForm(emptyForm);
-              setEditingId(null);
-              setShowForm(true);
-            }}
-          >
-            <Plus />
-            New Model
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setForm(xaiPreset);
+                setEditingId(null);
+                setError("");
+                setShowForm(true);
+              }}
+            >
+              <Plus />
+              Grok (xAI) 预设
+            </Button>
+            <Button
+              onClick={() => {
+                setForm(emptyForm);
+                setEditingId(null);
+                setError("");
+                setShowForm(true);
+              }}
+            >
+              <Plus />
+              New Model
+            </Button>
+          </div>
         }
       />
       {notice ? (
@@ -171,17 +203,45 @@ export default function ModelsView() {
           </div>
           <div className="space-y-1">
             <Label htmlFor="model-id">Model ID</Label>
-            <Input id="model-id" value={form.model} onChange={(event) => update({ model: event.target.value })} />
+            <Input
+              id="model-id"
+              placeholder={form.provider === "xai" ? "e.g. grok-3" : undefined}
+              value={form.model}
+              onChange={(event) => update({ model: event.target.value })}
+            />
+            {form.provider === "xai" ? (
+              <p className="text-xs text-muted-foreground">
+                请填写你 xAI 账户可用的模型 ID（如 grok-3、grok-4，可通过 GET https://api.x.ai/v1/models 查询）。Vision 默认关闭，仅在确认所选模型支持图像输入后开启。
+              </p>
+            ) : null}
           </div>
           <div className="space-y-1">
             <Label>Provider</Label>
-            <Select value={form.provider} onValueChange={(value) => update({ provider: value })}>
+            <Select
+              value={form.provider}
+              onValueChange={(value) => {
+                const defaultUrl = PROVIDER_DEFAULTS[value];
+                const isKnownDefault = Object.values(PROVIDER_DEFAULTS).includes(form.baseUrl.trim());
+                if (!editingId && defaultUrl && (!form.baseUrl.trim() || isKnownDefault)) {
+                  update({
+                    provider: value,
+                    baseUrl: defaultUrl,
+                    ...(value === "xai" && !form.name.trim()
+                      ? { name: "Grok (xAI)", supportsStreaming: true, supportsTools: true, supportsVision: false }
+                      : {}),
+                  });
+                } else {
+                  update({ provider: value });
+                }
+              }}
+            >
               <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="deepseek">DeepSeek</SelectItem>
                 <SelectItem value="openai">OpenAI</SelectItem>
+                <SelectItem value="xai">Grok (xAI)</SelectItem>
                 <SelectItem value="openai_compatible">OpenAI Compatible</SelectItem>
               </SelectContent>
             </Select>

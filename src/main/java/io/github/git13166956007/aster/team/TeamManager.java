@@ -29,8 +29,9 @@ public final class TeamManager {
                 memberProfileIds, allowedToolNames, skillIds,
                 maxConcurrentTasks, Instant.now(), Instant.now());
         teams.put(id, team);
-        boards.put(id, new TeamTaskBoard(id, mailbox(id)));
-        mailboxes.put(id, new TeamMailbox());
+        TeamMailbox teamMailbox = new TeamMailbox();
+        mailboxes.put(id, teamMailbox);
+        boards.put(id, new TeamTaskBoard(id, teamMailbox));
         return team;
     }
 

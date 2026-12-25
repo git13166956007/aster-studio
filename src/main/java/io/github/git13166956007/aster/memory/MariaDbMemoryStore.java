@@ -326,7 +326,7 @@ public class MariaDbMemoryStore implements MemoryStore {
         }
     }
 
-    private Connection connection() throws SQLException {
+    protected Connection connection() throws SQLException {
         return DriverManager.getConnection(jdbcUrl, username, password);
     }
 

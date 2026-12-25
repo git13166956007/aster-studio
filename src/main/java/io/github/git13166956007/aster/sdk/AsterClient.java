@@ -110,21 +110,58 @@ public final class AsterClient implements AutoCloseable {
                 .timeout(timeout)
                 .build();
 
-        http.send(httpRequest, HttpResponse.BodyHandlers.ofLines()).body()
-                .forEach(line -> {
-                    if (line.startsWith("data:")) {
-                        try {
-                            String json = line.substring(5).trim();
-                            if (json.isEmpty()) return;
-                            JsonNode node = mapper.readTree(json);
-                            if (line.contains("event:delta") || onDelta != null) {
-                                if (node.isTextual()) onDelta.accept(node.asText());
-                                else if (node.has("delta")) onDelta.accept(node.path("delta").asText(""));
-                                else onDelta.accept(node.toString());
-                            }
-                        } catch (Exception ignored) {}
-                    }
-                });
+        HttpResponse<java.util.stream.Stream<String>> response =
+                http.send(httpRequest, HttpResponse.BodyHandlers.ofLines());
+        assertOk(response);
+        try (java.util.stream.Stream<String> lines = response.body()) {
+            String[] currentEvent = {"message"};
+            StringBuilder dataBuffer = new StringBuilder();
+            lines.forEach(line -> {
+                if (line.isEmpty()) {
+                    dispatchSseEvent(currentEvent[0], dataBuffer.toString(), onDelta, onToolCall, onDone);
+                    currentEvent[0] = "message";
+                    dataBuffer.setLength(0);
+                } else if (line.startsWith("event:")) {
+                    currentEvent[0] = line.substring(6).trim();
+                } else if (line.startsWith("data:")) {
+                    String value = line.substring(5);
+                    if (value.startsWith(" ")) value = value.substring(1);
+                    if (dataBuffer.length() > 0) dataBuffer.append('\n');
+                    dataBuffer.append(value);
+                }
+            });
+            if (dataBuffer.length() > 0) {
+                dispatchSseEvent(currentEvent[0], dataBuffer.toString(), onDelta, onToolCall, onDone);
+            }
+        }
+    }
+
+    private void dispatchSseEvent(String eventName, String rawData,
+                                  Consumer<String> onDelta,
+                                  Consumer<Map<String, Object>> onToolCall,
+                                  Consumer<Map<String, Object>> onDone) {
+        if (rawData == null || rawData.isEmpty()) return;
+        if ("delta".equals(eventName)) {
+            if (onDelta == null) return;
+            try {
+                JsonNode node = mapper.readTree(rawData);
+                if (node.isTextual()) onDelta.accept(node.asText());
+                else if (node.has("delta")) onDelta.accept(node.path("delta").asText(""));
+                else onDelta.accept(rawData);
+            } catch (Exception ignored) {
+                onDelta.accept(rawData);
+            }
+        } else if ("tool_call".equals(eventName)) {
+            if (onToolCall == null) return;
+            try {
+                onToolCall.accept(toMap(mapper.readTree(rawData)));
+            } catch (Exception ignored) {}
+        } else if ("done".equals(eventName)) {
+            if (onDone == null) return;
+            try {
+                onDone.accept(toMap(mapper.readTree(rawData)));
+            } catch (Exception ignored) {}
+        }
     }
 
     // ── Tools ────────────────────────────────────────────────────────
@@ -234,18 +271,18 @@ public final class AsterClient implements AutoCloseable {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> toMap(JsonNode node) {
+    private Map<String, Object> toMap(JsonNode node) {
         try {
-            return new ObjectMapper().readValue(node.toString(), Map.class);
+            return mapper.readValue(node.toString(), Map.class);
         } catch (Exception e) {
             return Map.of();
         }
     }
 
     @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> toMapList(JsonNode node) {
+    private List<Map<String, Object>> toMapList(JsonNode node) {
         try {
-            return new ObjectMapper().readValue(node.toString(), List.class);
+            return mapper.readValue(node.toString(), List.class);
         } catch (Exception e) {
             return List.of();
         }

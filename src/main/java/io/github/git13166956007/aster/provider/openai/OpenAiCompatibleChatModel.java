@@ -75,7 +75,7 @@ public final class OpenAiCompatibleChatModel implements ChatModel {
         this.presencePenalty = presencePenalty;
         this.timeoutSeconds = timeoutSeconds;
         this.requestOptionsJson = requestOptionsJson;
-        this.baseEndpoint = URI.create(trimTrailingSlash(baseUrl));
+        this.baseEndpoint = parseBaseEndpoint(this.provider, baseUrl);
         this.endpoint = URI.create(this.baseEndpoint + "/chat/completions");
         HttpClient.Builder client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15));
         if (proxyHost != null && !proxyHost.trim().isEmpty() && proxyPort > 0) {
@@ -96,7 +96,7 @@ public final class OpenAiCompatibleChatModel implements ChatModel {
         ObjectNode request = requestJson(messages, tools, false);
         HttpResponse<String> response = httpClient.send(buildRequest(request, effectiveApiKey, false),
                 HttpResponse.BodyHandlers.ofString());
-        ensureSuccess(response.statusCode(), response.body());
+        ensureSuccess(response.statusCode(), response.body(), effectiveApiKey);
 
         JsonNode root = objectMapper.readTree(response.body());
         return parseCompletion(root);
@@ -111,7 +111,7 @@ public final class OpenAiCompatibleChatModel implements ChatModel {
                 HttpResponse.BodyHandlers.ofInputStream());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             String body = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
-            ensureSuccess(response.statusCode(), body);
+            ensureSuccess(response.statusCode(), body, effectiveApiKey);
         }
 
         StringBuilder content = new StringBuilder();
@@ -210,7 +210,7 @@ public final class OpenAiCompatibleChatModel implements ChatModel {
                 .GET()
                 .build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-        ensureSuccess(response.statusCode(), response.body());
+        ensureSuccess(response.statusCode(), response.body(), effectiveApiKey);
         JsonNode root = objectMapper.readTree(response.body());
         JsonNode data = root != null && root.path("data").isArray() ? root.path("data") : root;
         if (data == null || !data.isArray()) return List.of();
@@ -308,13 +308,56 @@ public final class OpenAiCompatibleChatModel implements ChatModel {
         return URI.create(baseEndpoint + "/models");
     }
 
-    private void ensureSuccess(int statusCode, String body) {
+    private void ensureSuccess(int statusCode, String body, String effectiveApiKey) {
         if (statusCode < 200 || statusCode >= 300) {
-            if (statusCode == 402 || body.contains("Insufficient Balance")) {
+            String safeBody = body == null ? "" : body;
+            if (statusCode == 402 || safeBody.contains("Insufficient Balance")) {
                 throw new ModelQuotaException(provider + " API 余额不足，请充值当前账户或更换有余额的 API Key。");
             }
-            throw new IllegalStateException(provider + " API returned " + statusCode + ": " + body);
+            if (statusCode == 401 || statusCode == 403) {
+                throw new ModelConfigurationException(provider + " API returned " + statusCode
+                        + ": authentication failed, please check your API key.");
+            }
+            if (statusCode == 404) {
+                throw new ModelConfigurationException(provider + " API returned 404"
+                        + ": model or endpoint not found, please check Base URL and Model ID.");
+            }
+            if (statusCode == 429) {
+                throw new IllegalStateException(provider + " API returned 429"
+                        + ": rate limit exceeded, please retry later.");
+            }
+            throw new IllegalStateException(provider + " API returned " + statusCode + ": "
+                    + redactSecrets(diagnostic(safeBody), effectiveApiKey));
         }
+    }
+
+    private URI parseBaseEndpoint(String providerId, String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) {
+            throw new ModelConfigurationException(providerId
+                    + " baseUrl is invalid: please configure a valid http(s) URL");
+        }
+        try {
+            URI uri = URI.create(trimTrailingSlash(baseUrl.trim()));
+            String scheme = uri.getScheme();
+            if (!uri.isAbsolute() || uri.getHost() == null || scheme == null
+                    || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                throw new ModelConfigurationException(providerId
+                        + " baseUrl is invalid: please configure a valid http(s) URL");
+            }
+            return uri;
+        } catch (IllegalArgumentException exception) {
+            throw new ModelConfigurationException(providerId
+                    + " baseUrl is invalid: please configure a valid http(s) URL");
+        }
+    }
+
+    private static String redactSecrets(String text, String effectiveApiKey) {
+        if (text == null || text.isEmpty()) return "";
+        String redacted = text.replaceAll("(?i)Bearer\\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]");
+        if (effectiveApiKey != null && !effectiveApiKey.isBlank()) {
+            redacted = redacted.replace(effectiveApiKey, "[REDACTED]");
+        }
+        return redacted;
     }
 
     private ArrayNode messagesJson(List<ChatMessage> messages) {

@@ -32,6 +32,7 @@ The runtime provides a `RuntimeServices` bridge for dynamic service lookup, but 
 | `aster_chat_turn`, `aster_run` | Client request identifiers, associated runs, run status, and results. |
 | `aster_run_display_item`, `aster_run_content_block` | Display content such as reasoning, text, and tools; not an agent execution continuation. |
 | `aster_agent_continuation` | Context needed to continue after tool approval. |
+| `aster_retry_version` | Links an original question event to retry branches for the same question; each branch is still an independent conversation. |
 | `aster_event_journal` | Other runtime events; excludes individual model streaming text deltas. |
 
 ```mermaid
@@ -51,7 +52,15 @@ Arrows indicate relationships or uses, not that records are created in one trans
 
 Related session event and conversation metadata writes use database transactions. Chat turn, user message, and run creation are not yet in one transaction. Deleting a conversation appends a deletion event and hides it logically; event data is not immediately removed physically.
 
+A retry creates a branch from session events before the target user message while retaining the original conversation and answer. The branch link and branch creation complete in one conversation-store transaction; the target question is copied into the new branch and later messages are not. Retried history is rebuilt with the current model, memory, and tool configuration rather than guaranteeing the old configuration is restored. Retrying history that contains attachments is currently rejected until attachments have an independent lifecycle.
+
 SSE deltas for active runs are kept in a bounded in-process buffer; display text is periodically persisted in blocks. See [chat persistence and recovery](chat-resume-without-event-stream.en.md) for disconnection, restart, and write boundaries. The current recovery flow is designed for a single instance.
+
+## Workspaces, conversations, and memory
+
+Workspaces belong to tenants, users join through a membership table, and one user may access multiple workspaces. The left sidebar groups conversations by their `workspaceId`; switching the active workspace affects only subsequent new conversations and tool context and does not rewrite existing ownership. Legacy conversations without a workspace binding are shown separately and are not migrated automatically.
+
+Long-term memory is split by scope: workspace memory lives in `<workspace>/MEMORY.md`, while personal memory is stored per tenant and user under `ASTER_USER_MEMORY_ROOT`. The model reads incrementally through `memory_outline`, `memory_read`, `memory_search`, and `user_memory_*` instead of receiving the entire document by default. With MariaDB enabled, the database stores memory metadata, provenance, indexes, and pending synchronisation operations; the Markdown body remains the user-readable and editable knowledge view. Multiple topic files, semantic merging, and vector retrieval remain future work; see [Workspace Markdown memory](workspace-markdown-memory.md).
 
 ## Database initialization
 
@@ -60,5 +69,7 @@ Docker Compose executes `docker/mariadb/init/001_schema.sql` on the first startu
 ## Security and boundaries
 
 Default settings target local development. The project provides API keys, optional OIDC, tenant context, auditing, and tool approval components, but full multi-user isolation and multi-instance failover have not passed end-to-end acceptance. Keep the master key available across restarts and deployments to protect saved model and MCP credentials.
+
+Command execution uses Docker sandboxing by default. The workspace is exposed as a bind mount, and the container has an isolated process namespace with network and IPC disabled. This boundary does not expose host processes, so sandbox commands cannot currently diagnose a host JVM. Host diagnostics need a separate controlled tool rather than a default general-purpose host shell; see the [runtime reference](runtime-reference.en.md) for the precise limits.
 
 The Java root package is `io.github.git13166956007.aster`. See the [kernel audit](kernel-audit.en.md) for remaining risks and verification status.

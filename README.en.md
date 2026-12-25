@@ -4,14 +4,16 @@
 
 Aster Studio is a local AI agent workspace built on a Java Agent Runtime. It provides chat, model and tool management, run history, and planning.
 
+![Aster Studio main interface](docs/assets/aster-studio-chat.png)
+
 ## Features
 
-- **Chat:** streaming responses, Markdown, reasoning and tool execution displays, and conversation history.
+- **Chat:** streaming responses, Markdown, reasoning and tool execution displays, answer retries with version switching, and conversations grouped by workspace.
 - **Modes:** Ask answers questions, Plan analyzes and plans, and Build executes tasks within configured permissions.
 - **Multimodal input:** images and UTF-8 text attachments; image understanding requires a vision-capable model.
-- **Models and extensions:** DeepSeek, OpenAI and compatible providers, MCP, Skills, and plugins.
+- **Models and extensions:** Grok (xAI), DeepSeek, OpenAI, and OpenAI-compatible providers (via a shared OpenAI-compatible client), plus MCP, external ZIP Skills, and plugins.
 - **Runs and plans:** inspect execution and statistics, and create, approve, and execute plans.
-- **Persistence:** MariaDB stores conversations, configuration, and run records, with stream reconnection support.
+- **Persistence:** MariaDB stores conversations, configuration, run records, and workspace memory metadata; workspace and personal long-term memory live primarily in `MEMORY.md`, with paged reads, search, and stream reconnection.
 
 The frontend uses React, TypeScript, and Vite; the backend uses Java 17, Spring Boot, and Gradle.
 
@@ -53,6 +55,47 @@ npm run dev
 
 Open [http://localhost:5174](http://localhost:5174), configure and enable a model under **Settings → Models**, and start a conversation.
 
+## Use with Grok
+
+Aster Studio includes a built-in `xai` provider preset that connects to the xAI API by reusing the shared OpenAI-compatible HTTP client.
+
+### 1. Prepare an xAI API key
+
+Create an API key in the [xAI Console](https://console.x.ai/). Do not commit real keys to the repository.
+
+### 2. Select the Grok (xAI) preset in the UI
+
+Open [http://localhost:5174](http://localhost:5174), go to **Settings → Models**, click **Grok (xAI) 预设** (or choose **Grok (xAI)** in the Provider dropdown), and verify:
+
+- **Provider:** `xai`
+- **Base URL:** `https://api.x.ai/v1`
+- **Model ID:** enter a model ID enabled on your xAI account (for example, `grok-3` or `grok-4`; you can check available IDs via `GET https://api.x.ai/v1/models`)
+- **API Key:** your xAI API key
+- **Capabilities:** `Streaming` and `Tools` default to on; `Vision` defaults to off until you enable it for a vision-capable model
+
+Save the model and click **Activate**.
+
+### 3. Configure via environment variables (optional)
+
+You can also export placeholders before starting the backend (see [.env.example](.env.example); the file is not loaded automatically):
+
+```bash
+export ASTER_MODEL_PROVIDER=xai
+export XAI_API_KEY=your-xai-api-key
+export XAI_BASE_URL=https://api.x.ai/v1
+export XAI_MODEL=grok-3
+```
+
+### 4. Verify the configuration
+
+Click **Test** on the model card to check connectivity, or return to the chat view and send a short prompt (such as `Reply with OK.`).
+
+### Known limitations
+
+- Verified with local mock HTTP tests covering endpoint routing, Bearer authentication, model ID serialization, streaming SSE parsing, tool-call payloads, vision flag guards, and error handling.
+- **Live xAI account testing is still pending:** streaming details, tool-calling behavior on specific Grok models, reasoning fields, and Vision have not yet been verified against a real xAI account.
+- Aster Studio is an independent open-source project and is not affiliated with or endorsed by xAI or Grok.
+
 ## Common configuration
 
 See [.env.example](.env.example) for examples. This file is not loaded automatically; export the settings needed by the backend process.
@@ -62,7 +105,7 @@ See [.env.example](.env.example) for examples. This file is not loaded automatic
 | Connect to an existing database | `ASTER_DB_URL`, `ASTER_DB_USER`, `ASTER_DB_PASSWORD` |
 | Change backend port | `SERVER_PORT`, default `18080` |
 | Change frontend proxy target | `VITE_API_TARGET`, default `http://127.0.0.1:18080` |
-| Configure default model | `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL`, `DEEPSEEK_BASE_URL` |
+| Configure default model | `ASTER_MODEL_PROVIDER`, `ASTER_MODEL_BASE_URL`, `ASTER_MODEL_NAME`, `ASTER_MODEL_API_KEY` (also compatible with `DEEPSEEK_*` and `XAI_*`) |
 | Disable database persistence | `ASTER_PERSISTENCE_ENABLED=false`; data remains in memory only |
 
 Keep the master key safe when persistence is enabled so encrypted model and MCP credentials remain readable after a restart. Old database tables are not migrated automatically; check compatibility before using an existing database.
@@ -73,9 +116,10 @@ Keep the master key safe when persistence is enabled so encrypted model and MCP 
 # Backend tests
 ./gradlew test
 
-# Frontend build
+# Frontend lint and build
 cd frontend-react
 npm ci
+npm run lint
 npm run build
 ```
 
@@ -83,7 +127,7 @@ Frontend build output is in `frontend-react/dist/`.
 
 ## Security and recovery
 
-Defaults are intended for local development; complete multi-user isolation is not yet provided. Before exposing the application publicly or through Cloudflare Tunnel, configure authentication and authorization and review conversation data and tool permissions. Shell and workspace tools can access or modify the host.
+Defaults are intended for local development; complete multi-user isolation is not yet provided. Before exposing the application publicly or through Cloudflare Tunnel, configure authentication and authorization and review conversation data and tool permissions. Shell and workspace commands run in a Docker sandbox by default and can access or modify only mounted workspace files; the sandbox cannot read host processes or diagnose a host JVM by default.
 
 Streaming content is normally persisted about once per second. A disconnected client can attempt to reconnect; after a process crash, only the last successfully saved content can be recovered. The current recovery flow supports one application instance. See the [runtime reference](docs/runtime-reference.en.md) for details.
 
@@ -91,6 +135,7 @@ Streaming content is normally persisted about once per second. A disconnected cl
 
 - [Runtime reference](docs/runtime-reference.en.md): models, APIs, security, persistence, tools, and extensions.
 - [Architecture](docs/architecture.en.md): runtime, plugins, agents, and session boundaries.
+- [Workspace Markdown memory](docs/workspace-markdown-memory.md): current implementation, file format, and future design.
 - [Runtime roadmap](docs/runtime-roadmap.en.md): current capabilities and plans.
 - [Chat persistence and recovery](docs/chat-resume-without-event-stream.en.md): data ownership and recovery boundaries.
 - [Kernel audit](docs/kernel-audit.en.md): implementations and outstanding verification.

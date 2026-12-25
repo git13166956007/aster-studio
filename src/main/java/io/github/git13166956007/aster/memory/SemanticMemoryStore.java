@@ -1,13 +1,13 @@
 package io.github.git13166956007.aster.memory;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import io.github.git13166956007.aster.security.TenantContext;
 
@@ -32,13 +32,12 @@ public final class SemanticMemoryStore extends MariaDbMemoryStore {
             return search(namespace, subjectKey, query, limit);
         }
         String tenant = TenantContext.get();
-        List<MemoryRecordData> result = new ArrayList<>();
+        List<ScoredRecord> scored = new ArrayList<>();
         String sql = "SELECT id, namespace, subject_key, memory_type, content, metadata_json, " +
                 "importance, embedding, created_at, updated_at FROM aster_memory " +
                 "WHERE namespace=? AND subject_key=? AND tenant_id=? AND embedding IS NOT NULL " +
                 "ORDER BY importance DESC, updated_at DESC LIMIT ?";
-        try (Connection connection = DriverManager.getConnection(
-                "jdbc:mariadb://localhost:3306/aster", "aster", "aster");
+        try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, namespace);
             statement.setString(2, subjectKey);
@@ -51,14 +50,20 @@ public final class SemanticMemoryStore extends MariaDbMemoryStore {
                     float[] emb = deserializeEmbedding(embStr);
                     double score = cosineSimilarity(queryEmbedding, emb);
                     if (score > 0.5) {
-                        result.add(read(rows));
+                        scored.add(new ScoredRecord(read(rows), score));
                     }
                 }
             }
         }
-        result.sort((a, b) -> Double.compare(b.importance(), a.importance()));
-        return result.subList(0, Math.min(limit, result.size()));
+        scored.sort(Comparator.comparingDouble(ScoredRecord::score).reversed()
+                .thenComparing(Comparator.comparingDouble((ScoredRecord s) -> s.record().importance()).reversed()));
+        return scored.stream()
+                .limit(limit)
+                .map(ScoredRecord::record)
+                .toList();
     }
+
+    private record ScoredRecord(MemoryRecordData record, double score) {}
 
     public static float[] serializeEmbedding(String value) {
         if (value == null || value.isBlank()) return new float[0];
@@ -103,8 +108,7 @@ public final class SemanticMemoryStore extends MariaDbMemoryStore {
     }
 
     private void ensureEmbeddingColumn() {
-        try (Connection connection = DriverManager.getConnection(
-                "jdbc:mariadb://localhost:3306/aster", "aster", "aster");
+        try (Connection connection = connection();
              PreparedStatement stmt = connection.prepareStatement(
                      "ALTER TABLE aster_memory ADD COLUMN IF NOT EXISTS embedding LONGTEXT NULL")) {
             stmt.executeUpdate();

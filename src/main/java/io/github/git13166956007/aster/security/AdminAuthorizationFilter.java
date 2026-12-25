@@ -11,12 +11,25 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 /**
- * Requires admin role for config-mutating endpoints.
- * Skips: /health, /chat, /chat/stream, GET endpoints, and the anonymous fallback path.
+ * Requires admin role for config-mutating and sensitive read endpoints.
+ * Allows authenticated non-admin users to manage their own chats, conversations,
+ * todos, run controls, and personal memory.
  */
 public final class AdminAuthorizationFilter implements Filter {
-    private static final Set<String> PUBLIC_POST_PATHS = Set.of(
-            "/api/v1/chat", "/api/v1/chat/stream", "/api/v1/plugins/load"
+    private static final Set<String> ADMIN_GET_PATHS = Set.of(
+            "/api/v1/audit",
+            "/api/v1/plugins",
+            "/api/v1/plugins/details"
+    );
+    private static final Set<String> USER_POST_PATHS = Set.of(
+            "/api/v1/chat",
+            "/api/v1/chat/stream",
+            "/api/v1/conversations"
+    );
+    private static final Set<String> USER_PUT_PATHS = Set.of(
+            "/api/v1/users/me/memory",
+            "/api/v1/users/me/memory/characters",
+            "/api/v1/users/me/memory/range"
     );
     private static final Set<String> ADMIN_ACTIONS = Set.of(
             "POST", "PUT", "PATCH", "DELETE"
@@ -46,14 +59,45 @@ public final class AdminAuthorizationFilter implements Filter {
 
     private static boolean requiresAdmin(HttpServletRequest request) {
         String method = request.getMethod().toUpperCase();
-        if (!ADMIN_ACTIONS.contains(method)) return false;
+        String path = normalizePath(request);
 
-        String path = request.getRequestURI();
-        // Some POST endpoints are public (chat, tool approval)
-        if ("POST".equals(method) && PUBLIC_POST_PATHS.contains(path)) return false;
-        // Run approval is also POST but specific
-        if ("POST".equals(method) && path.matches("/api/v1/runs/[^/]+/approval")) return false;
+        if ("GET".equals(method)) {
+            return ADMIN_GET_PATHS.contains(path);
+        }
+        if (!ADMIN_ACTIONS.contains(method)) {
+            return false;
+        }
 
+        if ("POST".equals(method)) {
+            if (USER_POST_PATHS.contains(path)) return false;
+            if (path.matches("/api/v1/conversations/[^/]+/(fork|compact|attachments)")) return false;
+            if (path.matches("/api/v1/conversations/[^/]+/messages/[^/]+/retry/stream")) return false;
+            if (path.matches("/api/v1/conversations/[^/]+/todos")) return false;
+            if (path.matches("/api/v1/runs/[^/]+/(approval|approval/stream|cancel|steer)")) return false;
+            return true;
+        }
+        if ("PUT".equals(method)) {
+            return !USER_PUT_PATHS.contains(path);
+        }
+        if ("PATCH".equals(method)) {
+            if (path.matches("/api/v1/conversations/[^/]+")) return false;
+            if (path.matches("/api/v1/conversations/[^/]+/todos/[^/]+")) return false;
+            return true;
+        }
+        if ("DELETE".equals(method)) {
+            if (path.matches("/api/v1/conversations/[^/]+")) return false;
+            if (path.matches("/api/v1/conversations/[^/]+/todos/[^/]+")) return false;
+            return true;
+        }
         return true;
+    }
+
+    private static String normalizePath(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        String contextPath = request.getContextPath();
+        if (contextPath != null && !contextPath.isEmpty() && uri.startsWith(contextPath)) {
+            uri = uri.substring(contextPath.length());
+        }
+        return uri;
     }
 }

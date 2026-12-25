@@ -37,6 +37,7 @@ public final class TeamMailbox {
 
     /** Broadcasts to all team members. */
     public void broadcast(String teamId, Message message) {
+        queue(teamMailbox(teamId));
         for (String key : queues.keySet()) {
             if (key.startsWith("member:") || key.equals("team:" + teamId)) {
                 queues.get(key).add(message);

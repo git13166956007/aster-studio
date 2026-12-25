@@ -16,6 +16,16 @@ curl -N -X POST http://localhost:18080/api/v1/chat/stream \
   -d '{"message":"Call the time_now tool, then tell me the current time."}'
 ```
 
+### Workspace groups
+
+The left sidebar groups conversations by workspace. Click a workspace row to switch the active workspace, or click its chevron to expand or collapse only that group. The `+` next to a workspace calls `POST /api/v1/conversations` and creates a conversation in that explicit workspace instead of relying on a race-prone global selection. New conversations start with the title `新会话`; the first user message fills in a default title, while an explicit user rename is never overwritten. Legacy conversations without `workspaceId` appear under “未归属” and are not migrated automatically; inaccessible workspaces and their conversations are hidden. A conversation keeps its `workspaceId` for later turns. Switching the active workspace changes the context for new work and tools but does not rewrite existing conversation ownership.
+
+### Message retry and answer versions
+
+The assistant answer action “重新生成回答” starts a retry stream directly; it does not fill the composer, clear a draft, or delete the original answer. A retry builds history from events strictly before the selected user message, keeps that question, and creates an independent branch. Later messages remain in the original conversation, so neither the old answer nor the original conversation is overwritten. The retry uses the currently selected model, Agent, mode, permission, and memory configuration; historical conversations did not save their complete original system prompt, memory, and tool configuration, so the old configuration cannot be reconstructed verbatim.
+
+The retry endpoint is `POST /api/v1/conversations/{id}/messages/{eventId}/retry/stream`; the version list is `GET /api/v1/conversations/{id}/messages/{eventId}/versions`. The `ready` event returns the branch `conversationId`, `questionEventId`, and `runId`, and the client navigates to that branch. `aster_retry_version` links the original question event with all retry branches for the same question; the version list filters branches that are inaccessible or belong to a different workspace. Deleting a conversation removes its version links. A retry request ID must be a UUID; repeating the same request ID recovers the existing run, while reusing it with different parameters returns a conflict. If the target question or earlier history contains an attachment, the request currently returns `400` because branch attachments do not yet have an independent lifecycle. An active Run for the conversation also returns a conflict until it finishes.
+
 ## Models and reasoning
 
 ### Persistence toggle
@@ -157,7 +167,9 @@ Adaptive plans can pass `allowDynamicSubAgents: true`. When no existing worker m
 
 Memory endpoints: `GET /api/v1/memories`, `GET /api/v1/memories/search`, `POST /api/v1/memories`, and `DELETE /api/v1/memories/{id}`. Memories are isolated by `namespace + subjectKey`. The current chat auto-retrieves relevant memories with `conversation + conversationId` and injects them into system context. The Memories page in frontend settings supports adding and deleting memories. Set `ASTER_MEMORY_AUTO_EXTRACT_ENABLED=true` to automatically extract a small number of persistent facts/preferences after each chat completion. Suspected keys, passwords, and short-lived task information are filtered out; duplicates are avoided. Extraction failure does not affect chat results.
 
-Workspace memory lives in the workspace root `MEMORY.md`; user memory is separately scoped by tenant and user. The frontend edits bounded character pages with document-version checks. Character pagination streams the file and retains only the requested page, but still scans the entire file (up to 2 MB) for the version hash and total length. Edits still read the whole file. Built-in stores scan event pages for source search, retrieval and model windows, but each oversized event is decoded in full; ordinary conversation search can still load the complete history. Plugin stores must provide a stable conversation generation; default pagination may still load the full stream. Managed workspace edits and recovery share a MariaDB lock, but external editors and sandbox commands do not participate and can conflict. The application as a whole remains single-instance only.
+Workspace memory lives in the workspace root `MEMORY.md`; user memory is separately scoped by tenant and user under `ASTER_USER_MEMORY_ROOT` (default `~/.aster/users`). When MariaDB is enabled, `aster_memory` stores memory records, provenance, and scope metadata, while `.MEMORY.index.jsonl` and `.MEMORY.outbox.json` in the workspace directory hold the index and pending synchronisation operations. The readable Markdown body remains the main long-term knowledge representation. Workspace and user memory are read and written through `GET/PUT /api/v1/workspaces/{id}/memory`, `.../memory/characters`, `.../memory/range` and `GET/PUT /api/v1/users/me/memory`, `.../memory/characters`, `.../memory/range`; workspaces also expose `POST /api/v1/workspaces/{id}/memory/reindex` to rebuild the index.
+
+Memory is not injected into the model context in full by default. The agent can use `memory_outline`, `memory_read`, and `memory_search` to locate workspace `MEMORY.md` by heading, character page, or keyword, and `user_memory_read` and `user_memory_search` for user preferences; `skill_read_resource` reads enabled Skill resources in byte pages. The frontend edits bounded character pages with document-version checks. Character pagination streams the file and retains only the requested page, but still scans the entire file (up to 2 MB) for the version hash and total length. Edits still read the whole file. Built-in stores scan event pages for source search, retrieval and model windows, but each oversized event is decoded in full; ordinary conversation search can still load the complete history. Plugin stores must provide a stable conversation generation; default pagination may still load the full stream. Managed workspace edits and recovery share a MariaDB lock, but external editors and sandbox commands do not participate and can conflict. The application as a whole remains single-instance only.
 
 Memory pages containing CRLF are read-only in the frontend to prevent browser textareas from changing line endings; edit those pages externally if needed. Non-UTF-8 memory files are rejected rather than decoded with replacement characters.
 
@@ -193,11 +205,12 @@ The same `conversationId` reuses recent message history; when absent, the servic
 
 | Operation | Endpoint |
 | --- | --- |
+| Create a conversation in a workspace | `POST /api/v1/conversations` with `{"workspaceId":"..."}` |
 | List / rename / delete | `GET/PATCH/DELETE /api/v1/conversations/{id}` |
 | Search | `GET /api/v1/conversations/search?query=...` |
 | Tool management | `GET /api/v1/tools`, `PATCH /api/v1/tools/{name}` |
 
-Deleting a conversation writes a deletion event so the conversation and its messages are no longer displayed; conversation events are not immediately physically removed. Tool management body example: `{"enabled":false}`.
+Deleting a conversation writes a deletion event so the conversation and its messages are no longer displayed; conversation events are not immediately physically removed. Tool management body example: `{"enabled":false}`. Each conversation returned by `GET /api/v1/conversations` includes `workspaceId`; the sidebar groups by that field and shows legacy unassigned conversations separately without moving them into the active workspace.
 
 ### Custom tools and MCP recovery
 
@@ -246,6 +259,12 @@ File tools do not provide transactions against external writers: patch checks th
 `shell_exec` is enabled by default for pipes, redirection, and full `sh -c` syntax. Like `workspace_exec`, Git, and LSP, it must use the same `WorkspaceSandbox` and runs in Docker by default. The working directory must be within the current Workspace Profile and both the workspace and current user must be writable. Every invocation requires approval (except when `FULL_ACCESS` explicitly permits it) and is subject to the workspace timeout and output caps. If Docker or the sandbox is unavailable, execution fails closed rather than falling back to the host. Host execution is available only with explicit development-only settings and when authentication is disabled.
 
 Sandbox mounts exclude host submounts inside the workspace, and fail closed if Docker cannot enforce this. Git and LSP inspections always mount the workspace read-only, regardless of its normal write settings, and are unavailable in development host mode. Java diagnostics disable annotation processors; Java and Python compilation output goes to temporary storage. The default sandbox image does not include Git or language toolchains: configure a trusted image containing the desired tools to use those features.
+
+### Host processes and JVM diagnostics
+
+The Docker sandbox uses an isolated process namespace and disables network and IPC by default; the workspace is exposed only as a bind mount. Commands such as `ps`, `jps`, `jcmd`, `jstack`, or `jstat` inside the sandbox therefore see sandbox processes and cannot directly enumerate or attach to Java processes on the host. With Docker Desktop on macOS, the container also runs inside a Linux VM, separated from macOS host processes; the default image may not include JDK diagnostic tools. The current runtime has no dedicated host-JVM diagnostic tool, so `shell_exec` should not be treated as a way to inspect host JVM processes.
+
+Opening a general host shell would undermine the isolation boundary. A controlled host-diagnostic channel should instead be separately authorized, with an allowlist of processes and fixed read-only operations, approval, timeout, output limits, and audit logging. Thread stacks and heap data can contain sensitive information, and heap dumps or class histograms can affect the target process. Routine file, build, and test commands remain in the sandbox. Host development mode is only for explicitly configured development environments and is not the default.
 
 ### Management endpoints
 
@@ -300,7 +319,7 @@ enabled: true
 Place concrete agent instructions here. When enabled, this is appended to every agent-run system prompt.
 ```
 
-Skill management: `GET /api/v1/skills`, `PATCH /api/v1/skills/{id}`, and `POST /api/v1/skills/refresh`. The frontend `MCP` and `Skills` pages can also manage them.
+Skill management: `GET /api/v1/skills`, `PATCH /api/v1/skills/{id}`, and `POST /api/v1/skills/refresh`. The frontend `MCP` and `Skills` pages can also manage them. External ZIP packages can be previewed with `POST /api/v1/skills/import/preview` and imported with `POST /api/v1/skills/import?id=<id>` (workspace imports also pass `workspaceId`). Workspace Skills can also be created directly with `POST /api/v1/skills/workspace?workspaceId=<id>`, and `POST /api/v1/skills/draft` generates an editable draft.
 
 The frontend `Skills` page additionally supports installing or updating controlled `skills/<id>/SKILL.md` via `POST /api/v1/skills`, and uninstalling a skill package via `DELETE /api/v1/skills/{id}`. IDs allow only safe directory names; body size is capped at 1 MB. Uninstalling also cleans up the persisted enabled state.
 

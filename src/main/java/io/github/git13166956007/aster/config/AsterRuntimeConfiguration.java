@@ -443,11 +443,34 @@ public class AsterRuntimeConfiguration {
     @Bean
     public ModelRegistry modelRegistry(ModelProfileStore store, ModelHealthStore healthStore,
                                        ModelUsageStore usageStore, Environment environment) {
+        String provider = environment.getProperty("aster.model.provider", "deepseek");
+        boolean isXai = "xai".equalsIgnoreCase(provider == null ? "" : provider.trim());
+        String baseUrl = environment.getProperty("aster.model.base-url", "");
+        if (baseUrl == null || baseUrl.isBlank()) {
+            baseUrl = isXai
+                    ? environment.getProperty("aster.xai.base-url", "https://api.x.ai/v1")
+                    : "https://api.deepseek.com";
+        }
+        String modelName = environment.getProperty("aster.model.name", "");
+        if (modelName == null || modelName.isBlank()) {
+            if (isXai) {
+                String xaiModel = environment.getProperty("aster.xai.model", "");
+                modelName = xaiModel == null || xaiModel.isBlank() ? "grok-3" : xaiModel;
+            } else {
+                modelName = "deepseek-v4-flash";
+            }
+        }
+        String apiKey = environment.getProperty("aster.model.api-key", "");
+        if (apiKey == null || apiKey.isBlank()) {
+            apiKey = isXai
+                    ? environment.getProperty("aster.xai.api-key", environment.getProperty("XAI_API_KEY", ""))
+                    : environment.getProperty("DEEPSEEK_API_KEY", "");
+        }
         return new ModelRegistry(store, healthStore, usageStore,
-                environment.getProperty("aster.model.base-url", "https://api.deepseek.com"),
-                environment.getProperty("aster.model.provider", "deepseek"),
-                environment.getProperty("aster.model.name", "deepseek-v4-flash"),
-                environment.getProperty("aster.model.api-key", environment.getProperty("DEEPSEEK_API_KEY", "")),
+                baseUrl,
+                provider,
+                modelName,
+                apiKey,
                 environment.getProperty("aster.model.proxy-host", environment.getProperty("DEEPSEEK_PROXY_HOST", "")),
                 Integer.parseInt(environment.getProperty("aster.model.proxy-port", environment.getProperty("DEEPSEEK_PROXY_PORT", "0"))));
     }
