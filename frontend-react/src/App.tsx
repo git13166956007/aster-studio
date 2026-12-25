@@ -11,6 +11,8 @@ import {
   Library,
   MessageSquarePlus,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   LoaderCircle,
   Server,
@@ -19,9 +21,9 @@ import {
   Users,
   Workflow,
   Wrench,
-  X,
 } from "lucide-react";
-import { api, type ConversationSummary, type RunSummary } from "@/utils/api";
+import { api, type ConversationSummary, type RunSummary, type WorkspaceSummary } from "@/utils/api";
+import { groupWorkspaceConversations } from "@/utils/workspace-conversations";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import ChatView from "@/views/ChatView";
 const PlansView = lazy(() => import("@/views/PlansView"));
@@ -56,20 +58,30 @@ export default function App() {
   const navigate = useNavigate();
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [runs, setRuns] = useState<RunSummary[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Set<string>>(() => new Set());
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState("");
+  const [sidebarLoadError, setSidebarLoadError] = useState(false);
+  const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
+  const [workspaceName, setWorkspaceName] = useState("");
+  const [workspaceDirectory, setWorkspaceDirectory] = useState("");
+  const [workspaceWritable, setWorkspaceWritable] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ConversationSummary | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia("(max-width: 767px)").matches);
   const settingsRef = useRef<HTMLDivElement>(null);
+  const sidebarLoadSequence = useRef(0);
   const selectedId = new URLSearchParams(location.search).get("conversationId");
 
   async function loadConversations() {
-    try {
-      const [conversationItems, runItems] = await Promise.all([api.conversations(), api.runs()]);
-      setConversations(conversationItems);
-      setRuns(runItems);
-    } catch {
-      // Keep the last known list visible during a transient refresh failure.
-    }
+    const sequence = ++sidebarLoadSequence.current;
+    const [conversationItems, runItems, workspaceItems] = await Promise.allSettled([api.conversations(), api.runs(), api.workspaces()]);
+    if (sequence !== sidebarLoadSequence.current) return;
+    if (conversationItems.status === "fulfilled") setConversations(conversationItems.value);
+    if (runItems.status === "fulfilled") setRuns(runItems.value);
+    if (workspaceItems.status === "fulfilled") setWorkspaces(workspaceItems.value);
+    setSidebarLoadError(conversationItems.status === "rejected" || workspaceItems.status === "rejected");
   }
 
   useEffect(() => {
@@ -79,9 +91,11 @@ export default function App() {
   useEffect(() => {
     const refresh = () => void loadConversations();
     window.addEventListener("aster:conversation-updated", refresh);
+    window.addEventListener("aster:workspace-updated", refresh);
     const timer = window.setInterval(refresh, 2000);
     return () => {
       window.removeEventListener("aster:conversation-updated", refresh);
+      window.removeEventListener("aster:workspace-updated", refresh);
       window.clearInterval(timer);
     };
   }, []);
@@ -102,6 +116,77 @@ export default function App() {
     if (activeB) return 1;
     return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
   });
+  const { groups, unassigned } = groupWorkspaceConversations(workspaces, orderedConversations);
+  const activeWorkspace = workspaces.find((workspace) => workspace.active && workspace.enabled !== false);
+
+  async function activateWorkspace(workspace: WorkspaceSummary) {
+    if (workspace.active) return;
+    await api.activateWorkspace(workspace.id);
+    setWorkspaces((items) => items.map((item) => ({ ...item, active: item.id === workspace.id })));
+    window.dispatchEvent(new Event("aster:workspace-updated"));
+  }
+
+  async function openWorkspace(workspace: WorkspaceSummary) {
+    if (workspaceBusy) return;
+    setWorkspaceError("");
+    setWorkspaceBusy(true);
+    try {
+      await activateWorkspace(workspace);
+      setCollapsedWorkspaces((current) => {
+        const next = new Set(current);
+        next.delete(workspace.id);
+        return next;
+      });
+    } catch (error) {
+      setWorkspaceError(error instanceof Error ? error.message : "切换工作空间失败");
+    } finally { setWorkspaceBusy(false); }
+  }
+
+  async function newConversation(workspace: WorkspaceSummary | undefined) {
+    if (!workspace || workspaceBusy) return;
+    setWorkspaceError("");
+    setWorkspaceBusy(true);
+    try {
+      await activateWorkspace(workspace);
+      const created = await api.createConversation(workspace.id);
+      setCollapsedWorkspaces((current) => { const next = new Set(current); next.delete(workspace.id); return next; });
+      await loadConversations();
+      navigate(`/?conversationId=${encodeURIComponent(created.id)}`);
+      if (window.matchMedia("(max-width: 767px)").matches) setSidebarOpen(false);
+    } catch (error) {
+      setWorkspaceError(error instanceof Error ? error.message : "新建会话失败");
+    } finally { setWorkspaceBusy(false); }
+  }
+
+  async function selectConversation(conversation: ConversationSummary) {
+    if (workspaceBusy) return;
+    setWorkspaceError("");
+    setWorkspaceBusy(true);
+    try {
+      const workspace = workspaces.find((item) => item.id === conversation.workspaceId);
+      if (workspace && workspace.enabled !== false) await activateWorkspace(workspace);
+      navigate(`/?conversationId=${encodeURIComponent(conversation.id)}`);
+      if (window.matchMedia("(max-width: 767px)").matches) setSidebarOpen(false);
+    } catch (error) {
+      setWorkspaceError(error instanceof Error ? error.message : "打开会话失败");
+    } finally { setWorkspaceBusy(false); }
+  }
+
+  async function createWorkspace() {
+    if (!workspaceName.trim() || workspaceBusy) return;
+    setWorkspaceError("");
+    setWorkspaceBusy(true);
+    try {
+      const workspace = await api.createWorkspace({ name: workspaceName.trim(), directory: workspaceDirectory.trim(),
+        enabled: true, writeEnabled: workspaceWritable });
+      setWorkspaceName(""); setWorkspaceDirectory(""); setWorkspaceWritable(false); setCreateWorkspaceOpen(false);
+      setCollapsedWorkspaces((current) => { const next = new Set(current); next.delete(workspace.id); return next; });
+      await loadConversations();
+      window.dispatchEvent(new Event("aster:workspace-updated"));
+    } catch (error) {
+      setWorkspaceError(error instanceof Error ? error.message : "创建工作空间失败");
+    } finally { setWorkspaceBusy(false); }
+  }
 
   useEffect(() => {
     const close = (event: PointerEvent) => {
@@ -121,90 +206,142 @@ export default function App() {
     }
   }
 
+  function conversationRow(conversation: ConversationSummary) {
+    const active = location.pathname === "/" && selectedId === conversation.id;
+    const running = activeRunByConversation.has(conversation.id);
+    return <div key={conversation.id} className="group relative ml-[22px]">
+      <button type="button" disabled={workspaceBusy}
+        title={conversation.title || "新会话"}
+        aria-current={active ? "page" : undefined}
+        className={`flex h-9 w-full min-w-0 items-center gap-2 rounded-md pl-3 pr-9 text-left text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-500 ${
+          active ? "bg-[#e5e8ec] font-medium text-[#212830]" : "text-[#606973] hover:bg-[#e9ecef] hover:text-[#303841]"
+        }`}
+        onClick={() => void selectConversation(conversation)}>
+          {running ? <LoaderCircle aria-label="正在执行"
+            className="size-3.5 shrink-0 animate-spin text-[#547694]" /> : null}
+          <span className="truncate">{conversation.title || "新会话"}</span>
+      </button>
+      <button type="button" aria-label={`删除 ${conversation.title}`}
+        className="absolute right-1 top-1 grid size-7 place-items-center rounded-md text-[#8a939c] opacity-0 transition hover:bg-[#dce1e5] hover:text-[#424b54] focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100"
+        onClick={() => setDeleteTarget(conversation)}><Trash2 className="size-3.5" /></button>
+    </div>;
+  }
+
   return (
     <div className="flex h-full overflow-hidden bg-[#f7f9fb] text-slate-900">
       {sidebarOpen ? (
-        <aside className="absolute inset-y-0 left-0 z-40 flex w-[272px] shrink-0 flex-col border-r border-slate-200/80 bg-[#eef2f6] shadow-lg md:relative md:inset-auto md:shadow-none">
-          <div className="flex items-center justify-between px-3 pt-3">
+        <aside className="absolute inset-y-0 left-0 z-40 flex w-[280px] shrink-0 flex-col border-r border-[#e4e8eb] bg-[#f5f7f8] shadow-lg md:relative md:inset-auto md:shadow-none">
+          <div className="flex h-[68px] shrink-0 items-center justify-between px-4">
             <button
-              className="flex flex-1 items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm font-semibold text-slate-800 hover:bg-white/70"
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1 py-2 text-left text-[14px] font-semibold tracking-[-0.02em] text-[#29323a] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500"
               onClick={() => navigate("/")}
             >
-              <img src="/favicon.svg?v=3" alt="" className="size-7 rounded-lg" />
+              <img src="/favicon.svg?v=3" alt="" className="size-7 rounded-[8px]" />
               Aster Studio
             </button>
             <button
               aria-label="收起侧栏"
-              className="grid size-8 place-items-center rounded-lg text-slate-500 hover:bg-white/70 hover:text-slate-900"
+              title="收起侧栏"
+              className="grid size-8 place-items-center rounded-md text-[#8a949d] hover:bg-[#e8ecef] hover:text-[#35414a] focus-visible:outline-2 focus-visible:outline-slate-500"
               onClick={() => setSidebarOpen(false)}
             >
-              <X className="size-4" />
+              <PanelLeftClose className="size-4" />
             </button>
           </div>
 
-          <div className="px-3 pb-3 pt-3">
+          <div className="px-4 pb-5">
             <button
-              className="flex w-full items-center gap-2 rounded-xl bg-white px-3 py-2.5 text-sm font-medium shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-slate-200/80 hover:bg-slate-50"
-              onClick={() => navigate("/")}
+              className="flex h-10 w-full items-center gap-2.5 rounded-lg border border-[#dce2e7] bg-white px-3 text-[13px] font-medium text-[#35414a] shadow-[0_1px_2px_rgba(31,45,61,0.04)] transition-colors hover:border-[#c8d1d8] hover:bg-[#fbfcfd] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500 disabled:opacity-50"
+              onClick={() => void newConversation(activeWorkspace)} disabled={!activeWorkspace || workspaceBusy}
             >
-              <MessageSquarePlus className="size-4" />
+              <MessageSquarePlus className="size-4 text-[#6d7f8d]" />
               新聊天
-              <Plus className="ml-auto size-4 text-slate-400" />
             </button>
           </div>
 
-          <div className="flex items-center justify-between px-5 pb-1 text-[11px] font-medium text-slate-500">
-            <span>最近会话</span>
-            <span>{conversations.length}</span>
+          <div className="flex shrink-0 items-center justify-between px-5 pb-2 text-[12px] font-medium text-[#8a949d]">
+            <span>项目</span>
+            <button type="button" aria-label="新建工作空间" title="新建工作空间"
+              className="grid size-7 place-items-center rounded-md text-[#8a949d] hover:bg-[#e6eaed] hover:text-[#34404a] focus-visible:outline-2 focus-visible:outline-slate-500"
+              onClick={() => { setWorkspaceError(""); setCreateWorkspaceOpen((open) => !open); }}>
+              <Plus className="size-4" />
+            </button>
           </div>
-          <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-1">
-            {orderedConversations.map((conversation) => {
-              const active = location.pathname === "/" && selectedId === conversation.id;
-              const running = activeRunByConversation.has(conversation.id);
-              return (
-                <div key={conversation.id} className="group relative">
-                  <button
-                    className={`w-full rounded-lg px-3 py-2 pr-8 text-left text-[13px] transition-colors ${
-                      active ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-white/75"
-                    }`}
-                    onClick={() => {
-                      navigate(`/?conversationId=${encodeURIComponent(conversation.id)}`);
-                      if (window.matchMedia("(max-width: 767px)").matches) setSidebarOpen(false);
-                    }}
-                  >
-                    <div className="flex min-w-0 items-center gap-1.5 font-medium">
-                      {running ? (
-                        <LoaderCircle
-                          aria-label="正在执行"
-                          className={`size-3.5 shrink-0 animate-spin ${active ? "text-blue-200" : "text-blue-500"}`}
-                        />
-                      ) : null}
-                      <span className="truncate">{conversation.title || "新会话"}</span>
-                    </div>
-                    <div className={`mt-0.5 truncate text-[11px] ${active ? "text-slate-300" : "text-slate-400"}`}>
-                      {conversation.messageCount} 条消息
-                    </div>
-                  </button>
-                  <button
-                    aria-label={`删除 ${conversation.title}`}
-                    className={`absolute right-2 top-2.5 grid size-7 place-items-center rounded-md opacity-0 transition group-hover:opacity-100 ${
-                      active ? "text-slate-300 hover:bg-white/15" : "text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                    }`}
-                    onClick={() => setDeleteTarget(conversation)}
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
-                </div>
-              );
-            })}
-            {conversations.length === 0 ? (
-              <div className="px-3 py-8 text-center text-xs leading-5 text-slate-400">
-                发送第一条消息后，会话会出现在这里。
+          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-4">
+            {createWorkspaceOpen ? <form className="mx-1 mb-3 space-y-2 rounded-lg border border-slate-200 bg-white p-3"
+              onSubmit={(event) => { event.preventDefault(); void createWorkspace(); }}>
+              <div className="text-xs font-semibold text-slate-700">新建工作空间</div>
+              <label className="block text-xs text-slate-600">名称
+                <input required value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-200 px-2 py-1.5 text-sm outline-none focus:border-slate-500" />
+              </label>
+              <label className="block text-xs text-slate-600">服务器文件夹路径
+                <input value={workspaceDirectory} onChange={(event) => setWorkspaceDirectory(event.target.value)}
+                  placeholder="托管目录可留空" className="mt-1 w-full rounded-md border border-slate-200 px-2 py-1.5 text-sm outline-none focus:border-slate-500" />
+              </label>
+              <p className="text-[11px] leading-4 text-slate-500">使用服务器上的目录；启用托管目录时路径由服务器决定，否则需要填写。</p>
+              <label className="flex items-center gap-2 text-xs text-slate-600">
+                <input type="checkbox" checked={workspaceWritable} onChange={(event) => setWorkspaceWritable(event.target.checked)} />允许工作空间写入
+              </label>
+              <div className="flex justify-end gap-2 text-xs">
+                <button type="button" className="rounded-md px-2 py-1.5 hover:bg-slate-100" onClick={() => setCreateWorkspaceOpen(false)}>取消</button>
+                <button type="submit" disabled={workspaceBusy || !workspaceName.trim()} className="rounded-md bg-slate-900 px-2.5 py-1.5 text-white disabled:opacity-50">创建</button>
               </div>
-            ) : null}
+            </form> : null}
+            {workspaceError ? <p role="alert" className="mx-2 mb-2 break-words text-xs leading-5 text-red-700">{workspaceError}</p> : null}
+            {sidebarLoadError ? <p role="status" className="mx-2 mb-2 text-xs leading-5 text-red-700">列表刷新失败，正在重试。</p> : null}
+            {workspaces.map((workspace) => {
+              const collapsed = collapsedWorkspaces.has(workspace.id);
+              const entries = groups.get(workspace.id) || [];
+              return <section key={workspace.id} className="space-y-0.5">
+                <div className="group flex h-9 items-center rounded-md hover:bg-[#e9edef]">
+                  <button type="button" aria-expanded={!collapsed}
+                    aria-label={`${collapsed ? "展开" : "折叠"} ${workspace.name}`}
+                    className="ml-0.5 grid size-7 shrink-0 place-items-center rounded-md text-[#98a2a9] hover:bg-[#dce2e6] hover:text-[#4d5b65] focus-visible:outline-2 focus-visible:outline-slate-500"
+                    onClick={() => setCollapsedWorkspaces((current) => {
+                      const next = new Set(current);
+                      if (next.has(workspace.id)) next.delete(workspace.id); else next.add(workspace.id);
+                      return next;
+                    })}>
+                    <ChevronRight className={`size-3.5 transition-transform motion-reduce:transition-none ${collapsed ? "" : "rotate-90"}`} />
+                  </button>
+                  <button type="button" disabled={workspaceBusy || workspace.enabled === false}
+                    title={`${workspace.directory} · 切换工作空间`}
+                    className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left text-[13px] font-medium text-[#414c55] focus-visible:outline-2 focus-visible:outline-slate-500 disabled:opacity-50"
+                    onClick={() => void openWorkspace(workspace)}>
+                    <Folder className={`size-4 shrink-0 ${workspace.active ? "text-[#678398]" : "text-[#98a3ab]"}`} />
+                    <span className="truncate">{workspace.name}</span>
+                    {workspace.active ? <span title="当前工作空间" aria-label="当前工作空间" className="ml-auto size-1.5 shrink-0 rounded-full bg-[#7d98aa]" /> : null}
+                  </button>
+                  <button type="button" disabled={workspaceBusy || workspace.enabled === false}
+                    aria-label={`在 ${workspace.name} 中新建会话`} title="新建会话"
+                    className="mr-0.5 grid size-7 shrink-0 place-items-center rounded-md text-[#8a969f] opacity-0 hover:bg-[#dce2e6] hover:text-[#34404a] focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-40 max-md:opacity-100"
+                    onClick={() => void newConversation(workspace)}><Plus className="size-4" /></button>
+                </div>
+                {!collapsed ? <div className="space-y-0.5">
+                  {entries.map(conversationRow)}
+                  {!entries.length ? <p className="ml-[34px] px-2 py-2 text-xs text-[#a1aab1]">还没有会话</p> : null}
+                </div> : null}
+              </section>;
+            })}
+            {unassigned.length ? <section className="pt-2">
+              <button type="button" aria-expanded={!collapsedWorkspaces.has("__unassigned__")}
+                className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] font-medium text-[#697680] hover:bg-[#e9edef] focus-visible:outline-2 focus-visible:outline-slate-500"
+                onClick={() => setCollapsedWorkspaces((current) => {
+                  const next = new Set(current);
+                  if (next.has("__unassigned__")) next.delete("__unassigned__"); else next.add("__unassigned__");
+                  return next;
+                })}>
+                <ChevronRight className={`size-3.5 ${collapsedWorkspaces.has("__unassigned__") ? "" : "rotate-90"}`} />
+                <Folder className="size-4 text-[#a0aab2]" />未归属 <span className="ml-auto text-xs font-normal text-[#9aa4ab]">{unassigned.length}</span>
+              </button>
+              {!collapsedWorkspaces.has("__unassigned__") ? unassigned.map(conversationRow) : null}
+            </section> : null}
+            {!workspaces.length ? <p className="px-3 py-6 text-xs leading-5 text-slate-400">暂无可用工作空间，点击上方加号创建。</p> : null}
+            {conversations.length >= 200 ? <p className="px-3 py-2 text-[11px] text-slate-400">显示最近 200 个会话。</p> : null}
           </div>
 
-          <div ref={settingsRef} className="relative border-t border-slate-200/80 p-2">
+          <div ref={settingsRef} className="relative border-t border-[#e5e9ec] px-3 py-3">
             {settingsOpen ? (
               <div className="absolute bottom-14 left-2 right-2 max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl shadow-slate-900/10">
                 {settings.map(({ to, label, icon: Icon }) => (
@@ -230,22 +367,21 @@ export default function App() {
               </div>
             ) : null}
             <button
-              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-white/70"
+              className="flex h-9 w-full items-center gap-2.5 rounded-md px-3 text-[13px] font-medium text-[#697680] hover:bg-[#e9edef] hover:text-[#35414a] focus-visible:outline-2 focus-visible:outline-slate-500"
               onClick={() => setSettingsOpen((open) => !open)}
             >
               <Settings2 className="size-4" />
               设置
-              {selectedId ? <span className="ml-auto size-1.5 rounded-full bg-blue-500" /> : null}
             </button>
           </div>
         </aside>
       ) : (
         <button
           aria-label="展开侧栏"
-          className="absolute left-3 top-3 z-30 grid size-9 place-items-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm"
+          className="absolute left-3 top-3 z-30 grid size-9 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 shadow-sm"
           onClick={() => setSidebarOpen(true)}
         >
-          <MoreHorizontal className="size-4" />
+          <PanelLeftOpen className="size-4" />
         </button>
       )}
 

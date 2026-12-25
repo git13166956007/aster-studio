@@ -109,7 +109,7 @@ class PlanRegistryTest {
         }
 
         try {
-            TenantContext.set("tenant-a");
+            SecurityContext.set(new io.github.git13166956007.aster.security.Principal("user-a", "tenant-a", java.util.Set.of()));
             assertEquals(planId, registry.find(planId).id());
         } finally {
             TenantContext.set("default");

@@ -13,12 +13,15 @@ public record Run(
         String stepId,
         String agentId,
         String modelId,
+        String workspaceId,
+        String userId,
         Instant startedAt,
         Instant completedAt,
         String error,
         String output) {
     static Run from(RunData data) {
-        return new Run(data.id(), data.tenantId(), data.parentRunId(), data.kind(), data.status(), data.conversationId(), data.planId(),
-                data.stepId(), data.agentId(), data.modelId(), data.startedAt(), data.completedAt(), data.error(), data.output());
+        return new Run(data.id(), data.tenantId(), data.parentRunId(), data.kind(), data.status(), data.conversationId(),
+                data.planId(), data.stepId(), data.agentId(), data.modelId(), data.workspaceId(), data.userId(),
+                data.startedAt(), data.completedAt(), data.error(), data.output());
     }
 }

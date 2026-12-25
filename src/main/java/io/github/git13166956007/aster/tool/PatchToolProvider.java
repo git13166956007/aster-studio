@@ -2,6 +2,8 @@ package io.github.git13166956007.aster.tool;
 
 import io.github.git13166956007.aster.workspace.WorkspaceProfile;
 import io.github.git13166956007.aster.workspace.WorkspaceRegistry;
+import io.github.git13166956007.aster.workspace.WorkspaceMember;
+import io.github.git13166956007.aster.maintenance.WorkspaceQuotaGuard;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,12 +25,23 @@ import tools.jackson.databind.node.ObjectNode;
  * Supports add, delete, and replace hunks. All paths are relative to the active workspace directory.</p>
  */
 public final class PatchToolProvider {
+    // The runtime is single-instance; serialize application-managed patches through validation and rename.
+    private static final Object PATCH_LOCK = new Object();
     private final WorkspaceRegistry workspaces;
     private final ObjectMapper objectMapper;
+    private final WorkspaceQuotaGuard quota;
+    private final WorkspaceToolProvider files;
 
     public PatchToolProvider(WorkspaceRegistry workspaces, ObjectMapper objectMapper) {
+        this(workspaces, objectMapper, null);
+    }
+
+    public PatchToolProvider(WorkspaceRegistry workspaces, ObjectMapper objectMapper,
+                             WorkspaceQuotaGuard quota) {
         this.workspaces = workspaces;
         this.objectMapper = objectMapper;
+        this.quota = quota;
+        this.files = new WorkspaceToolProvider(workspaces, objectMapper, quota);
     }
 
     public void register(ToolRegistry registry) {
@@ -77,17 +90,29 @@ public final class PatchToolProvider {
     }
 
     private String applyPatch(String filePath, JsonNode hunks) {
-        WorkspaceProfile active = workspaces.active();
+        synchronized (PATCH_LOCK) {
+            return applyPatchLocked(filePath, hunks);
+        }
+    }
+
+    private String applyPatchLocked(String filePath, JsonNode hunks) {
+        WorkspaceProfile active = workspaces.current();
         if (active == null) return "error: no active workspace";
+        WorkspaceMember member = workspaces.membership(active.id());
+        if (member == null || !member.canWrite()) return "error: current user cannot write this workspace";
         if (!active.writeEnabled()) return "error: workspace write is disabled";
 
         Path root = Path.of(active.directory()).toAbsolutePath().normalize();
+        if (Path.of(filePath).isAbsolute()) return "error: absolute paths are not allowed";
         Path target = root.resolve(filePath).normalize();
         if (!target.startsWith(root)) return "error: path escapes workspace";
-        if (Files.isSymbolicLink(target)) return "error: symbolic links are not allowed";
 
         try {
-            if (!Files.exists(target)) {
+            java.nio.channels.SeekableByteChannel opened;
+            try {
+                opened = files.openWorkspaceChannel(active, target, java.util.Set.of(StandardOpenOption.READ,
+                        StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            } catch (java.nio.file.NoSuchFileException missing) {
                 // Only add hunks make sense for new files
                 boolean allAdds = true;
                 for (JsonNode hunk : hunks) {
@@ -102,20 +127,42 @@ public final class PatchToolProvider {
                     JsonNode content = hunk.path("content");
                     if (content.isArray()) {
                         for (JsonNode line : content) {
+                            if (line.asText().contains("\n") || line.asText().contains("\r"))
+                                return "error: hunk lines must not contain newline characters";
                             newLines.add(line.asText());
                         }
                     }
                 }
-                Files.createDirectories(target.getParent());
-                Files.write(target, newLines, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+                byte[] encoded = (String.join("\n", newLines) + "\n").getBytes(StandardCharsets.UTF_8);
+                long bytes = encoded.length;
+                if (bytes > active.maxWriteBytes()) return "error: result would exceed max write size";
+                if (quota != null) quota.assertAvailableFor(bytes);
+                try (var created = files.openWorkspaceChannel(active, target, java.util.Set.of(
+                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+                    var buffer = java.nio.ByteBuffer.wrap(encoded);
+                    while (buffer.hasRemaining()) created.write(buffer);
+                }
                 return "created " + filePath + " (" + newLines.size() + " lines)";
             }
-
-            if (Files.size(target) > active.maxReadBytes()) {
+            try (var channel = opened) {
+            if (channel.size() > active.maxReadBytes()) {
                 return "error: file exceeds max read size (" + active.maxReadBytes() + " bytes)";
             }
-
-            List<String> lines = Files.readAllLines(target, StandardCharsets.UTF_8);
+            var buffer = java.nio.ByteBuffer.allocate((int) active.maxReadBytes() + 1);
+            while (buffer.hasRemaining() && channel.read(buffer) != -1) { }
+            if (buffer.position() > active.maxReadBytes()) return "error: file exceeds max read size";
+            buffer.flip();
+            byte[] original = new byte[buffer.remaining()];
+            buffer.duplicate().get(original);
+            String originalText = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(buffer).toString();
+            String separator = originalText.contains("\r\n") ? "\r\n" : "\n";
+            String withoutCrLf = originalText.replace("\r\n", "");
+            if (withoutCrLf.contains("\r") || (separator.equals("\r\n") && withoutCrLf.contains("\n")))
+                return "error: mixed or unsupported line endings";
+            boolean endedWithNewline = originalText.endsWith("\n");
+            List<String> lines = new ArrayList<>(originalText.lines().toList());
             if (lines.size() + 1000 > active.maxWriteBytes() / 100) {
                 return "error: file too large for patching";
             }
@@ -129,6 +176,9 @@ public final class PatchToolProvider {
 
                 List<String> contextLines = readStringList(context);
                 List<String> contentLines = readStringList(content);
+                if (java.util.stream.Stream.concat(contextLines.stream(), contentLines.stream())
+                        .anyMatch(line -> line.contains("\n") || line.contains("\r")))
+                    return "error: hunk lines must not contain newline characters";
 
                 switch (type) {
                     case "add" -> {
@@ -145,8 +195,7 @@ public final class PatchToolProvider {
                         if (contextLines.isEmpty()) return "error: delete hunk requires context lines";
                         int pos = findContext(lines, contextLines);
                         if (pos < 0) return "error: context not found for delete hunk: " + String.join(" | ", contextLines);
-                        int deleteCount = contentLines.isEmpty() ? contextLines.size()
-                                : contentLines.size();
+                        int deleteCount = contextLines.size();
                         for (int i = 0; i < deleteCount && pos < lines.size(); i++) {
                             lines.remove(pos);
                         }
@@ -167,13 +216,20 @@ public final class PatchToolProvider {
                 }
             }
 
-            int newSize = lines.stream().mapToInt(String::length).sum() + lines.size();
+            byte[] result = (lines.isEmpty() ? "" : String.join(separator, lines)
+                    + (endedWithNewline ? separator : "")).getBytes(StandardCharsets.UTF_8);
+            int newSize = result.length;
             if (newSize > active.maxWriteBytes()) {
                 return "error: result would exceed max write size (" + active.maxWriteBytes() + " bytes)";
             }
+            if (quota != null) {
+                long currentBytes = channel.size();
+                quota.assertAvailableFor(Math.max(0L, newSize - currentBytes));
+            }
 
-            Files.write(target, lines, StandardCharsets.UTF_8);
+            files.atomicReplace(active, target, original, result);
             return "patched " + filePath + " (added=" + adds + " deleted=" + deletes + " replaced=" + replaces + " lines=" + lines.size() + ")";
+            }
 
         } catch (Exception e) {
             return "error applying patch: " + e.getMessage();

@@ -21,6 +21,8 @@ public final class MariaDbTodoStore implements TodoStore {
         this.username = username;
         this.password = password;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_todo_task");
     }
 
     @Override

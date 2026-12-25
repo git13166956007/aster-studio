@@ -4,6 +4,7 @@ import java.time.Instant;
 
 record SubAgentSessionData(
         String id,
+        String tenantId,
         String profileId,
         String conversationId,
         SubAgentSessionStatus status,

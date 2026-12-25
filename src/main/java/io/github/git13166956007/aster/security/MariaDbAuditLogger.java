@@ -23,6 +23,8 @@ public final class MariaDbAuditLogger implements AuditLogger {
         this.password = password;
         this.queryLimit = queryLimit;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_audit_event");
     }
 
     @Override

@@ -43,12 +43,25 @@ public final class SubAgentRunner {
         return startForExecution(prompt, apiKey, profileId, null, null, null);
     }
 
+    public AgentRunHandle startForExecution(String prompt, String apiKey, String profileId,
+                                            String workspaceId) throws Exception {
+        return startForExecution(prompt, apiKey, profileId, null, null, null, workspaceId);
+    }
+
     /** Starts an execution worker with an optional durable parent run. */
     public AgentRunHandle startForExecution(String prompt, String apiKey, String profileId,
                                             String parentRunId, String planId, String stepId) throws Exception {
+        return startForExecution(prompt, apiKey, profileId, parentRunId, planId, stepId,
+                agentLoop.workspaceIdForToolContext());
+    }
+
+    public AgentRunHandle startForExecution(String prompt, String apiKey, String profileId,
+                                            String parentRunId, String planId, String stepId,
+                                            String workspaceId) throws Exception {
         SubAgentProfileData profile = profiles.resolve(profileId);
         AgentExecutionOptions options = executionOptions(profile, AgentMode.EXECUTION);
-        AgentRunContext context = AgentRunContext.child(parentRunId, RunKind.SUB_AGENT, null, planId, stepId, profileId);
+        AgentRunContext context = AgentRunContext.child(parentRunId, RunKind.SUB_AGENT, null, planId, stepId, profileId)
+                .withWorkspaceId(workspaceId);
         String reservation = reserve(profile);
         try {
             AgentRunHandle handle = agentLoop.runAsync(prompt, apiKey, List.of(), options, context);

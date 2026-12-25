@@ -37,6 +37,8 @@ public final class MariaDbMcpServerStore implements McpServerStore {
         this.objectMapper = objectMapper;
         this.secrets = new SecretCipher(masterKey, previousMasterKey);
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_mcp_server");
     }
 
     @Override

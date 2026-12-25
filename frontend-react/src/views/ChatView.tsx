@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Check, Copy, Download, FileText, Sparkles, TerminalIcon } from "lucide-react";
+import { Check, Copy, Download, FileText, Pencil, RefreshCcw, Sparkles, TerminalIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Item,
@@ -11,6 +11,7 @@ import {
   ItemTitle,
 } from "@/components/ui/item";
 import { ChatComposer } from "@/components/ChatComposer";
+import { RecordedFileTree } from "@/components/ai-elements/file-tree";
 import { TodoChecklist } from "@/components/TodoChecklist";
 import {
   Conversation,
@@ -36,6 +37,7 @@ import {
   StreamInterruptedError,
   type AgentSummary,
   type AttachmentSummary,
+  type ConversationContext,
   type ConversationTodo,
   type ModelSummary,
   type RunEventRecord,
@@ -46,6 +48,7 @@ import {
 import { formatElapsed, matchReasoningTimings, matchRunTimings, matchToolTimings, timestamp } from "@/utils/run-timing";
 import { restoreRunErrors } from "@/utils/restore-run-errors";
 import { parseToolEvent, pendingToolIndex } from "@/utils/tool-events";
+import { prepareMessageDraft } from "@/utils/message-actions";
 import { agentMode, type AgentMode } from "@/utils/agent-mode";
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 
@@ -53,6 +56,7 @@ type ChatStatus = "ready" | "submitted" | "streaming" | "error";
 
 type ChatMessage = {
   id: string;
+  eventId?: string;
   role: "user" | "assistant";
   content: string;
   error?: boolean;
@@ -271,23 +275,21 @@ function formatToolValue(value: unknown) {
   return JSON.stringify(value ?? {});
 }
 
-function CopyMessageAction({ content }: { content: string }) {
+function CopyMessageAction({ content, role }: { content: string; role: "user" | "assistant" }) {
   const [state, setState] = useState<"idle" | "copied" | "error">("idle");
   useEffect(() => {
     if (state === "idle") return;
     const timer = window.setTimeout(() => setState("idle"), 2000);
     return () => window.clearTimeout(timer);
   }, [state]);
-  const label = state === "copied" ? "已复制" : state === "error" ? "复制失败" : "复制回答";
+  const label = state === "copied" ? "已复制" : state === "error" ? "复制失败" : role === "user" ? "复制消息" : "复制回答";
   return (
-    <MessageActions>
-      <MessageAction tooltip={label} label={label} onClick={() => {
-        if (!navigator.clipboard) { setState("error"); return; }
-        void navigator.clipboard.writeText(content).then(() => setState("copied"), () => setState("error"));
-      }}>
-        {state === "copied" ? <Check /> : <Copy />}
-      </MessageAction>
-    </MessageActions>
+    <MessageAction tooltip={label} label={label} onClick={() => {
+      if (!navigator.clipboard) { setState("error"); return; }
+      void navigator.clipboard.writeText(content).then(() => setState("copied"), () => setState("error"));
+    }}>
+      {state === "copied" ? <Check /> : <Copy />}
+    </MessageAction>
   );
 }
 
@@ -460,6 +462,26 @@ function ReplayProcessBlock({ message }: { message: ChatMessage }) {
   );
 }
 
+function AnswerVersions({ conversationId, eventId, revision, disabled, onSelect }: {
+  conversationId: string; eventId: string; revision: string; disabled: boolean; onSelect: (id: string) => void;
+}) {
+  const [versions, setVersions] = useState<Array<{ conversationId: string; questionEventId: string }>>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void api.retryVersions(conversationId, eventId).then((items) => {
+      if (!cancelled) setVersions(items);
+    }).catch(() => { if (!cancelled) setVersions([]); });
+    return () => { cancelled = true; };
+  }, [conversationId, eventId, revision]);
+  const index = versions.findIndex((version) => version.conversationId === conversationId && version.questionEventId === eventId);
+  if (versions.length < 2 || index < 0) return null;
+  return <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" aria-label="回答版本">
+    <button type="button" aria-label="上一个回答版本" disabled={disabled || index === 0} onClick={() => onSelect(versions[index - 1].conversationId)}>‹</button>
+    <span>{index + 1} / {versions.length}</span>
+    <button type="button" aria-label="下一个回答版本" disabled={disabled || index === versions.length - 1} onClick={() => onSelect(versions[index + 1].conversationId)}>›</button>
+  </span>;
+}
+
 export default function ChatView() {
   const [draft, setDraft] = useState("");
   const [apiKey] = useState("");
@@ -467,6 +489,13 @@ export default function ChatView() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [status, setStatus] = useState<ChatStatus>("ready");
   const [error, setError] = useState("");
+  const [messageActionNotice, setMessageActionNotice] = useState("");
+  const [compactStatus, setCompactStatus] = useState("");
+  const [compacting, setCompacting] = useState(false);
+  const [contextRevision, setContextRevision] = useState(0);
+  const [contextState, setContextState] = useState<{
+    key: string; data: ConversationContext | null; loading: boolean; error: boolean;
+  } | null>(null);
   const [approval, setApproval] = useState<{
     runId: string;
     messageId: string;
@@ -490,6 +519,7 @@ export default function ChatView() {
   const todoScope = useRef<string | null>(null);
   const todoRequest = useRef(0);
   const [uploading, setUploading] = useState(false);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const pendingTurnText = useRef<PendingTurnText | null>(null);
   const lastRunId = useRef<string | null>(null);
   const eventCursor = useRef(0);
@@ -502,6 +532,22 @@ export default function ChatView() {
   const replayedConversationId = useRef<string | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedConversationId = searchParams.get("conversationId");
+  const contextKey = JSON.stringify([conversationId, modelId]);
+  const currentContext = contextState?.key === contextKey ? contextState : null;
+
+  useEffect(() => {
+    if (!conversationId || status === "submitted" || status === "streaming") return;
+    let cancelled = false;
+    setContextState((previous) => ({
+      key: contextKey, data: previous?.key === contextKey ? previous.data : null, loading: true, error: false,
+    }));
+    void api.conversationContext(conversationId, modelId).then((data) => {
+      if (!cancelled) setContextState({ key: contextKey, data, loading: false, error: false });
+    }).catch(() => {
+      if (!cancelled) setContextState({ key: contextKey, data: null, loading: false, error: true });
+    });
+    return () => { cancelled = true; };
+  }, [conversationId, modelId, contextKey, status, contextRevision]);
 
   const refreshTodos = useCallback(async (id: string) => {
     if (todoScope.current !== id) return;
@@ -730,6 +776,7 @@ export default function ChatView() {
     // The URL is updated when a new conversation starts; it is still the same
     // local stream and must not be aborted as if the user changed conversations.
     if (selectedId && replayedConversationId.current === selectedId) return;
+    setMessageActionNotice("");
     conversationGeneration.current += 1;
     activeStream.current?.abort();
     activeStream.current = null;
@@ -808,6 +855,7 @@ export default function ChatView() {
               id: `${selectedId}-user-${replayed.length}`,
               role: "user",
               content: item.content || "",
+              eventId: item.eventId || undefined,
               runId: item.runId || undefined,
               attachments: item.attachments || [],
             });
@@ -905,10 +953,45 @@ export default function ChatView() {
     };
   }, [selectedConversationId]);
 
-  async function send(text: string) {
-    const selectedAttachments = [...attachments];
+  async function compactContext() {
+    if (compacting || status === "submitted" || status === "streaming" || approval) {
+      setError("请等待当前运行和工具调用结束后再压缩上下文。");
+      return;
+    }
+    if (!conversationId) { setError("请先开始一个会话。"); return; }
+    if (!window.confirm("压缩将调用当前模型，可能产生费用。原始消息会保留。继续吗？")) return;
+    setCompacting(true);
+    setError("");
+    setCompactStatus("正在压缩上下文…");
+    try {
+      const result = await api.compactConversation(conversationId, modelId);
+      setCompactStatus(result.compacted
+        ? `上下文已压缩，估算 ${result.beforeEstimatedTokens} → ${result.estimatedTokens} / ${result.maxTokens} tokens。`
+        : "没有可压缩的新消息。");
+    } catch (requestError) {
+      setCompactStatus("");
+      setError(requestError instanceof Error ? requestError.message : String(requestError));
+    } finally {
+      setCompacting(false);
+      setContextRevision((revision) => revision + 1);
+    }
+  }
+
+  function prepareMessage(source: ChatMessage) {
+    if (status === "submitted" || status === "streaming" || compacting || approval) return;
+    const prepared = prepareMessageDraft(source.content, draft, source.attachments?.length || 0, attachments.length);
+    if (prepared.requiresConfirmation && !window.confirm("输入框已有草稿，替换为这条消息的文本吗？")) return;
+    setDraft(source.content);
+    setMessageActionNotice(prepared.notice);
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  }
+
+  async function send(text: string, retrySource?: ChatMessage) {
+    if (!retrySource && text.trim() === "/compact") { await compactContext(); return; }
+    if (compacting) return;
+    const selectedAttachments = retrySource ? [...(retrySource.attachments || [])] : [...attachments];
     const value = text.trim() || (selectedAttachments.length ? "请查看这些附件。" : "");
-    if (!value || uploading || status === "submitted" || status === "streaming") return;
+    if (!value || uploading || status === "submitted" || status === "streaming" || (retrySource && (!conversationId || !retrySource.eventId))) return;
     const selectedModel = models.find((item) => item.id === modelId);
     if (selectedAttachments.some((file) => file.contentType?.startsWith("image/")) && selectedModel?.supportsVision === false) {
       setError("当前模型未启用视觉能力，请选择支持图片的模型。");
@@ -930,11 +1013,15 @@ export default function ChatView() {
     activeStream.current = streamController;
     setStatus("submitted");
     setError("");
-    setDraft("");
+    setMessageActionNotice("");
+    if (!retrySource) setDraft("");
     const assistantMessageId = nextMessageId("assistant");
+    const userMessageId = retrySource?.id || nextMessageId("user");
+    let retryAccepted = false;
     setMessages((items) => [
-      ...items,
-      { id: nextMessageId("user"), role: "user", content: value, attachments: selectedAttachments },
+      ...(retrySource ? items.slice(0, items.findIndex((item) => item.id === retrySource.id) + 1) : [
+        ...items, { id: userMessageId, role: "user" as const, content: value, attachments: selectedAttachments },
+      ]),
       {
         id: assistantMessageId,
         role: "assistant",
@@ -986,9 +1073,7 @@ export default function ChatView() {
     };
 
     try {
-      await api.chatStream(
-        value,
-        {
+      const options = {
           apiKey: apiKey || undefined,
           conversationId: targetConversationId || undefined,
           requestId,
@@ -998,12 +1083,25 @@ export default function ChatView() {
           attachmentIds: selectedAttachments.map((file) => file.fileId),
           permissionMode,
           reasoningEffort: reasoningEffort === "default" ? undefined : reasoningEffort,
-        },
-        (event, data) => {
+        };
+      const onStreamEvent = (event: string, data: any) => {
           if (conversationGeneration.current !== streamGeneration) return;
           if (event === "ready") {
-            const sent = new Set(selectedAttachments.map((file) => file.fileId));
-            setAttachments((items) => items.filter((file) => !sent.has(file.fileId)));
+            if (retrySource && data?.conversationId) {
+              retryAccepted = true;
+              targetConversationId = data.conversationId;
+              setConversationId(data.conversationId);
+              replayedConversationId.current = data.conversationId;
+              setSearchParams({ conversationId: data.conversationId }, { replace: true });
+              window.dispatchEvent(new Event("aster:conversation-updated"));
+              if (attachments.length) setMessageActionNotice("草稿附件已保留，但属于原会话；在新分支发送前请移除并重新上传。");
+            } else {
+              const sent = new Set(selectedAttachments.map((file) => file.fileId));
+              setAttachments((items) => items.filter((file) => !sent.has(file.fileId)));
+            }
+            if (data?.questionEventId) setMessages((items) => items.map((item) =>
+              item.id === userMessageId ? { ...item, eventId: data.questionEventId, runId: data.runId || item.runId } : item));
+            if (data?.runId) activeRunId.current = data.runId;
             return;
           }
           if (event === "reasoning_delta") {
@@ -1136,9 +1234,12 @@ export default function ChatView() {
           if (event === "error") {
             throw new Error(typeof data === "string" ? data : data?.error || data?.message || "流式请求失败");
           }
-        },
-        streamController.signal,
-      );
+        };
+      if (retrySource && conversationId && retrySource.eventId) {
+        await api.retryStream(conversationId, retrySource.eventId, options, onStreamEvent, streamController.signal);
+      } else {
+        await api.chatStream(value, options, onStreamEvent, streamController.signal);
+      }
       if (conversationGeneration.current !== streamGeneration) return;
       setMessages((items) => {
         const next = [...items];
@@ -1157,8 +1258,17 @@ export default function ChatView() {
       setStatus("ready");
     } catch (requestError) {
       if (conversationGeneration.current !== streamGeneration) return;
-      if (requestError instanceof StreamInterruptedError && targetConversationId
+      if (requestError instanceof StreamInterruptedError && targetConversationId && (!retrySource || retryAccepted)
           && await recoverInterruptedRun(targetConversationId, requestId, streamGeneration)) return;
+      if (retrySource && !retryAccepted) {
+        setMessages(messages);
+        pendingTurnText.current = null;
+        setError(requestError instanceof StreamInterruptedError
+          ? "重试连接中断，服务器可能已经开始执行；请检查会话列表后再操作。"
+          : requestError instanceof Error ? requestError.message : String(requestError));
+        setStatus("error");
+        return;
+      }
       const message =
         requestError instanceof Error ? requestError.message : String(requestError);
       setError(message);
@@ -1443,6 +1553,7 @@ export default function ChatView() {
   }
 
   const lastUserIndex = messages.findLastIndex((message) => message.role === "user");
+  let previousUserMessage: ChatMessage | undefined;
   const showingCurrentTodos = Boolean(conversationId && conversationId === selectedConversationId);
   const todoChecklist = <TodoChecklist items={showingCurrentTodos ? todos : []} error={showingCurrentTodos && todoError} onRetry={() => {
     if (conversationId) void refreshTodos(conversationId);
@@ -1473,10 +1584,13 @@ export default function ChatView() {
           ) : (
             messages.map((item, index) => {
               const isLoading = item.role === "assistant" && Boolean(item.running);
+              const priorUserMessage = previousUserMessage;
+              if (item.role === "user") previousUserMessage = item;
+              const canPrepare = status !== "submitted" && status !== "streaming" && !compacting && !approval;
               return (
                 <Fragment key={item.id}>
                 <Message from={item.role}>
-                  <div className="space-y-3">
+                  <div className="w-full space-y-2">
                     {item.role === "assistant" ? (
                       isLoading ? (
                         <ProcessBlock message={item} loading={isLoading} />
@@ -1484,6 +1598,7 @@ export default function ChatView() {
                         <ReplayProcessBlock message={item} />
                       )
                     ) : null}
+                    {item.role === "assistant" && item.steps?.length ? <RecordedFileTree steps={item.steps} /> : null}
                     {item.content ? (
                       <MessageContent className={item.error ? "text-destructive" : undefined}>
                         <MessageResponse
@@ -1501,8 +1616,19 @@ export default function ChatView() {
                         {file.contentType?.startsWith("image/") ? <img src={`/api/v1/attachments/${encodeURIComponent(file.fileId)}`} alt={file.name} className="max-h-44 max-w-56 object-contain" /> : <span className="block max-w-56 truncate px-3 py-2">📄 {file.name}</span>}
                       </a>)}
                     </div> : null}
-                    {item.role === "assistant" && item.content && !item.error && !isLoading
-                      ? <CopyMessageAction content={item.content} /> : null}
+                    {item.role === "user" && item.content ? <MessageActions>
+                      <CopyMessageAction content={item.content} role="user" />
+                      <MessageAction tooltip="编辑后作为新消息" label="编辑后作为新消息" disabled={!canPrepare}
+                        onClick={() => prepareMessage(item)}><Pencil /></MessageAction>
+                    </MessageActions> : null}
+                    {item.role === "assistant" && !isLoading && (item.content || priorUserMessage) ? <MessageActions>
+                      {item.content ? <CopyMessageAction content={item.content} role="assistant" /> : null}
+                      {priorUserMessage?.eventId ? <MessageAction tooltip="重新生成回答" label="重新生成回答"
+                        disabled={!canPrepare} onClick={() => void send(priorUserMessage.content, priorUserMessage)}><RefreshCcw /></MessageAction> : null}
+                      {conversationId && priorUserMessage?.eventId ? <AnswerVersions conversationId={conversationId}
+                        eventId={priorUserMessage.eventId} revision={status} disabled={!canPrepare}
+                        onSelect={(id) => { if (canPrepare) setSearchParams({ conversationId: id }); }} /> : null}
+                    </MessageActions> : null}
                     {item.role === "assistant" && item.requestMode === "planning" && item.content && !item.error
                       && index === messages.length - 1 && status === "ready" && !approval && mode === "planning" ? (
                         <div><Button type="button" size="sm" variant="outline" onClick={() => {
@@ -1527,9 +1653,17 @@ export default function ChatView() {
 
       <ChatComposer
         value={draft}
-        onChange={setDraft}
+        inputRef={composerInputRef}
+        onChange={(value) => { setDraft(value); setMessageActionNotice(""); }}
         onSubmit={() => void send(draft)}
         onStop={() => void stopCurrentRun()}
+        onCompact={() => void compactContext()}
+        context={currentContext?.data ?? null}
+        hasConversation={Boolean(conversationId)}
+        contextLoading={currentContext?.loading ?? false}
+        contextError={currentContext?.error ?? false}
+        canCompact={Boolean(conversationId) && !compacting && status !== "submitted" && status !== "streaming" && !approval}
+        onRefreshContext={() => setContextRevision((revision) => revision + 1)}
         status={status}
         models={models}
         modelId={modelId}
@@ -1547,9 +1681,11 @@ export default function ChatView() {
         onReasoningEffortChange={(effort) => setReasoningEfforts((current) => ({ ...current, [modelId || "default"]: effort }))}
         attachments={attachments}
         uploading={uploading}
-        onUpload={(files) => void uploadFiles(files)}
-        onRemoveAttachment={(fileId) => setAttachments((items) => items.filter((item) => item.fileId !== fileId))}
+        onUpload={(files) => { setMessageActionNotice(""); void uploadFiles(files); }}
+        onRemoveAttachment={(fileId) => { setMessageActionNotice(""); setAttachments((items) => items.filter((item) => item.fileId !== fileId)); }}
       />
+      {messageActionNotice ? <div role="status" className="mx-auto pb-2 text-center text-xs text-muted-foreground">{messageActionNotice}</div> : null}
+      {compactStatus ? <div role="status" className="mx-auto pb-2 text-center text-xs text-muted-foreground">{compactStatus}</div> : null}
       {error ? (
         <div className="pointer-events-none absolute bottom-1 left-1/2 z-10 -translate-x-1/2 text-xs text-red-600">
           {error}

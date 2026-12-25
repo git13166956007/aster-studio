@@ -1,7 +1,9 @@
 package io.github.git13166956007.aster.tool;
 
 import io.github.git13166956007.aster.workspace.WorkspaceProfile;
+import io.github.git13166956007.aster.workspace.WorkspaceMember;
 import io.github.git13166956007.aster.workspace.WorkspaceRegistry;
+import io.github.git13166956007.aster.maintenance.WorkspaceQuotaGuard;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,15 +30,25 @@ public final class ShellToolProvider implements AutoCloseable {
     private static final int MAX_COMMAND_LENGTH = 65_536;
     private final WorkspaceRegistry workspaces;
     private final ObjectMapper objectMapper;
+    private final WorkspaceSandbox sandbox;
+    private final WorkspaceQuotaGuard quota;
     private final ExecutorService readers = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "aster-shell-reader");
         thread.setDaemon(true);
         return thread;
     });
 
-    public ShellToolProvider(WorkspaceRegistry workspaces, ObjectMapper objectMapper) {
+    public ShellToolProvider(WorkspaceRegistry workspaces, ObjectMapper objectMapper,
+                             WorkspaceSandbox sandbox) {
+        this(workspaces, objectMapper, sandbox, null);
+    }
+
+    public ShellToolProvider(WorkspaceRegistry workspaces, ObjectMapper objectMapper,
+                             WorkspaceSandbox sandbox, WorkspaceQuotaGuard quota) {
         this.workspaces = Objects.requireNonNull(workspaces, "workspaces");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
+        this.sandbox = Objects.requireNonNull(sandbox, "sandbox");
+        this.quota = quota;
     }
 
     public void register(ToolRegistry registry) {
@@ -68,7 +80,11 @@ public final class ShellToolProvider implements AutoCloseable {
             throw new IllegalArgumentException("command is too long");
         }
 
-        WorkspaceProfile profile = workspaces.active();
+        WorkspaceProfile profile = workspaces.current();
+        WorkspaceMember member = workspaces.membership(profile.id());
+        if (member == null || !member.canWrite()) {
+            throw new IllegalStateException("current user cannot execute shell commands in this workspace");
+        }
         if (!profile.writeEnabled()) {
             throw new IllegalStateException("shell commands require a writable workspace");
         }
@@ -81,15 +97,24 @@ public final class ShellToolProvider implements AutoCloseable {
                     + profile.maxProcessTimeoutSeconds());
         }
 
-        ProcessBuilder processBuilder = new ProcessBuilder(List.of("sh", "-c", command));
-        processBuilder.directory(workingDir.toFile());
-        processBuilder.redirectErrorStream(true);
-        Process process = processBuilder.start();
+        if (quota != null) quota.assertAvailableFor(Math.max(1024, profile.maxProcessOutputBytes()));
+        Process process = sandbox.start(List.of("sh", "-c", command), root, workingDir, profile.networkName());
+        AutoCloseable quotaWatch = quota == null ? () -> { } : quota.watch(root, process, () -> sandbox.terminate(process));
+        try {
+            return executeWithOutput(process, command, root, workingDir, profile, timeoutSeconds);
+        } finally {
+            try { quotaWatch.close(); } catch (Exception ignored) { }
+            if (process.isAlive()) terminate(process);
+        }
+    }
+
+    private String executeWithOutput(Process process, String command, Path root, Path workingDir,
+                                     WorkspaceProfile profile, int timeoutSeconds) throws Exception {
         Future<ProcessOutput> output = readers.submit(
                 () -> readOutput(process.getInputStream(), profile.maxProcessOutputBytes()));
         try {
             boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-            if (!finished) destroyProcess(process);
+            if (!finished) terminate(process);
             ProcessOutput captured = output.get(5, TimeUnit.SECONDS);
 
             ObjectNode result = objectMapper.createObjectNode();
@@ -97,17 +122,18 @@ public final class ShellToolProvider implements AutoCloseable {
             result.put("workingDir", relative(root, workingDir));
             result.put("exitCode", finished ? process.exitValue() : -1);
             result.put("timedOut", !finished);
+            result.put("sandbox", sandbox.id());
             result.put("truncated", captured.truncated());
             result.put("output", captured.text());
             return objectMapper.writeValueAsString(result);
         } catch (InterruptedException exception) {
             output.cancel(true);
-            destroyProcess(process);
+            terminate(process);
             Thread.currentThread().interrupt();
             throw exception;
         } catch (Exception exception) {
             output.cancel(true);
-            destroyProcess(process);
+            terminate(process);
             throw exception;
         }
     }
@@ -148,9 +174,8 @@ public final class ShellToolProvider implements AutoCloseable {
         return new ProcessOutput(output.toString(StandardCharsets.UTF_8), truncated);
     }
 
-    private static void destroyProcess(Process process) {
-        process.descendants().forEach(child -> child.destroyForcibly());
-        process.destroyForcibly();
+    private void terminate(Process process) {
+        sandbox.terminate(process);
         try { process.waitFor(2, TimeUnit.SECONDS); }
         catch (InterruptedException exception) { Thread.currentThread().interrupt(); }
     }

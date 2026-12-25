@@ -1,6 +1,8 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { Message as MessageRoot, MessageContent as MessageBody, MessageFooter } from "@/components/ui/message";
 import {
   ButtonGroup,
   ButtonGroupText,
@@ -32,15 +34,12 @@ export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: UIMessage["role"];
 };
 
+const MessageRoleContext = createContext<UIMessage["role"]>("assistant");
+
 export const Message = ({ className, from, ...props }: MessageProps) => (
-  <div
-    className={cn(
-      "group flex w-full max-w-[95%] flex-col gap-2",
-      from === "user" ? "is-user ml-auto justify-end" : "is-assistant",
-      className
-    )}
-    {...props}
-  />
+  <MessageRoleContext.Provider value={from}>
+    <MessageRoot align={from === "user" ? "end" : "start"} className={className} {...props} />
+  </MessageRoleContext.Provider>
 );
 
 export type MessageContentProps = HTMLAttributes<HTMLDivElement>;
@@ -49,19 +48,12 @@ export const MessageContent = ({
   children,
   className,
   ...props
-}: MessageContentProps) => (
-  <div
-    className={cn(
-      "is-user:dark flex w-fit min-w-0 max-w-full flex-col gap-2 overflow-hidden text-sm",
-      "group-[.is-user]:ml-auto group-[.is-user]:rounded-lg group-[.is-user]:bg-secondary group-[.is-user]:px-4 group-[.is-user]:py-3 group-[.is-user]:text-foreground",
-      "group-[.is-assistant]:text-foreground",
-      className
-    )}
-    {...props}
-  >
-    {children}
-  </div>
-);
+}: MessageContentProps) => {
+  const from = useContext(MessageRoleContext);
+  return <MessageBody className={cn("w-full text-foreground", className)} {...props}>
+    {from === "user" ? <Bubble align="end"><BubbleContent>{children}</BubbleContent></Bubble> : children}
+  </MessageBody>;
+};
 
 export type MessageActionsProps = ComponentProps<"div">;
 
@@ -69,11 +61,12 @@ export const MessageActions = ({
   className,
   children,
   ...props
-}: MessageActionsProps) => (
-  <div className={cn("flex items-center gap-1", className)} {...props}>
+}: MessageActionsProps) => {
+  const from = useContext(MessageRoleContext);
+  return <MessageFooter className={cn(from === "user" && "justify-end", className)} {...props}>
     {children}
-  </div>
-);
+  </MessageFooter>;
+};
 
 export type MessageActionProps = ComponentProps<typeof Button> & {
   tooltip?: string;

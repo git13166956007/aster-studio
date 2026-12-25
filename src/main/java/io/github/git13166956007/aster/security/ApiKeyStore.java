@@ -11,6 +11,14 @@ public interface ApiKeyStore {
 
     Optional<Principal> authenticate(String apiKey);
 
+    default boolean userExists(String tenantId, String userId) {
+        return true;
+    }
+
+    default void registerUser(Principal principal) {
+        // Optional identity-directory integration for stores that maintain users.
+    }
+
     boolean isEmpty();
 
     default boolean nonEmpty() {

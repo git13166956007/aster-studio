@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type RefObject } from "react";
 import {
   AtSign,
   ArrowUp,
@@ -34,6 +34,7 @@ import {
   PromptInputTextarea,
 } from "@/components/ai-elements/prompt-input";
 import { ModelSelector } from "@/components/ai-elements/model-selector";
+import { ContextUsage } from "@/components/ai-elements/context-usage";
 import { Badge } from "@/components/ui/badge";
 import type { AgentMode } from "@/utils/agent-mode";
 import {
@@ -50,6 +51,7 @@ import {
 import {
   type AgentSummary,
   type AttachmentSummary,
+  type ConversationContext,
   type ModelSummary,
   type SkillSummary,
   type ToolSummary,
@@ -59,9 +61,17 @@ type ComposerStatus = "ready" | "submitted" | "streaming" | "error";
 
 type Props = {
   value: string;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
   onChange: (value: string) => void;
   onSubmit: () => void;
   onStop: () => void;
+  onCompact: () => void;
+  context: ConversationContext | null;
+  hasConversation: boolean;
+  contextLoading: boolean;
+  contextError: boolean;
+  canCompact: boolean;
+  onRefreshContext: () => void;
   status: ComposerStatus;
   models: ModelSummary[];
   modelId: string;
@@ -159,6 +169,7 @@ function ReasoningSelector({ value, onChange }: { value: string; onChange: (valu
 }
 
 const slashCommands = [
+  ["compact", "压缩当前会话上下文", ""],
   ["plan", "制定执行计划", "请先分析当前任务，并制定一份可执行计划：\n\n"],
   ["review", "检查当前改动", "请检查当前工作区的改动，指出问题并给出修复建议。\n\n"],
   ["explain", "解释当前项目", "请解释当前项目的结构、入口和主要数据流。\n\n"],
@@ -172,9 +183,17 @@ function formatBytes(bytes: number) {
 
 export function ChatComposer({
   value,
+  inputRef,
   onChange,
   onSubmit,
   onStop,
+  onCompact,
+  context,
+  hasConversation,
+  contextLoading,
+  contextError,
+  canCompact,
+  onRefreshContext,
   status,
   models,
   modelId,
@@ -195,7 +214,8 @@ export function ChatComposer({
   onUpload,
   onRemoveAttachment,
 }: Props) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fallbackTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = inputRef || fallbackTextareaRef;
   const fileRef = useRef<HTMLInputElement>(null);
   const slashDraft = useRef<string | null>(null);
   const [mention, setMention] = useState<{ query: string; start: number; end: number } | null>(null);
@@ -274,6 +294,13 @@ export function ChatComposer({
   }
 
   function applySlash(insert: string, key?: string) {
+    if (key === "compact") {
+      if (busy) return;
+      onChange(slashDraft.current || "");
+      slashDraft.current = null;
+      onCompact();
+      return;
+    }
     if (busy && key === "plan") return;
     if (key === "plan") onModeChange("planning");
     onChange(`${insert}${slashDraft.current || ""}`);
@@ -495,7 +522,9 @@ export function ChatComposer({
 
           {permissionMode === "FULL_ACCESS" ? <span className="hidden text-xs text-amber-700 sm:inline">完全访问</span> : null}
 
-          <div className="ml-auto flex min-w-0 items-center gap-2">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <ContextUsage context={context} hasConversation={hasConversation} loading={contextLoading}
+              error={contextError} busy={busy} canCompact={canCompact} onRefresh={onRefreshContext} onCompact={onCompact} />
             <ModelSelector models={models} modelId={modelId} onModelChange={onModelChange} />
             <ReasoningSelector value={reasoningEffort} onChange={onReasoningEffortChange} />
             <PromptInputSubmit

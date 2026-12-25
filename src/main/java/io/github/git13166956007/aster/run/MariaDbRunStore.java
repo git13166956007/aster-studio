@@ -21,6 +21,8 @@ public class MariaDbRunStore implements RunStore {
         this.username = username;
         this.password = password;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_run", "aster_run_display_item", "aster_run_content_block");
     }
 
     @Override
@@ -28,7 +30,7 @@ public class MariaDbRunStore implements RunStore {
         List<RunData> result = new ArrayList<RunData>();
         try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(
-                     "SELECT id, tenant_id, parent_run_id, kind, status, conversation_id, plan_id, step_id, agent_id, model_id, "
+                     "SELECT id, tenant_id, parent_run_id, kind, status, conversation_id, plan_id, step_id, agent_id, model_id, workspace_id, user_id, "
                              + "started_at, completed_at, error_text, output_text FROM aster_run WHERE tenant_id=? "
                              + "ORDER BY started_at DESC, id")) {
             statement.setString(1, TenantContext.get());
@@ -78,14 +80,26 @@ public class MariaDbRunStore implements RunStore {
     }
 
     private void saveRun(RunData run, boolean insertOnly) throws SQLException {
-        try (Connection connection = connection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "INSERT INTO aster_run (id, tenant_id, parent_run_id, kind, status, conversation_id, plan_id, step_id, agent_id, model_id, "
-                             + "started_at, completed_at, error_text, output_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                             + (insertOnly ? "" : "ON DUPLICATE KEY UPDATE parent_run_id=VALUES(parent_run_id), kind=VALUES(kind), status=VALUES(status), "
-                             + "conversation_id=VALUES(conversation_id), plan_id=VALUES(plan_id), step_id=VALUES(step_id), "
-                             + "agent_id=VALUES(agent_id), model_id=VALUES(model_id), started_at=VALUES(started_at), "
-                             + "completed_at=VALUES(completed_at), error_text=VALUES(error_text), output_text=VALUES(output_text)"))) {
+        try (Connection connection = connection()) {
+            connection.setAutoCommit(false);
+            try {
+            lockRunConversation(connection, run);
+            if (!insertOnly) {
+                try (PreparedStatement lock = connection.prepareStatement("SELECT tenant_id FROM aster_run WHERE id=? FOR UPDATE")) {
+                    lock.setString(1, run.id());
+                    try (ResultSet rows = lock.executeQuery()) {
+                        if (rows.next() && !TenantContext.get().equals(rows.getString(1)))
+                            throw new SQLException("run ID is unavailable");
+                    }
+                }
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO aster_run (id, tenant_id, parent_run_id, kind, status, conversation_id, plan_id, step_id, agent_id, model_id, workspace_id, user_id, "
+                             + "started_at, completed_at, error_text, output_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                             + (insertOnly ? "" : "ON DUPLICATE KEY UPDATE parent_run_id=IF(tenant_id=VALUES(tenant_id),VALUES(parent_run_id),parent_run_id), kind=IF(tenant_id=VALUES(tenant_id),VALUES(kind),kind), status=IF(tenant_id=VALUES(tenant_id),VALUES(status),status), "
+                             + "conversation_id=IF(tenant_id=VALUES(tenant_id),VALUES(conversation_id),conversation_id), plan_id=IF(tenant_id=VALUES(tenant_id),VALUES(plan_id),plan_id), step_id=IF(tenant_id=VALUES(tenant_id),VALUES(step_id),step_id), "
+                             + "agent_id=IF(tenant_id=VALUES(tenant_id),VALUES(agent_id),agent_id), model_id=IF(tenant_id=VALUES(tenant_id),VALUES(model_id),model_id), started_at=IF(tenant_id=VALUES(tenant_id),VALUES(started_at),started_at), "
+                             + "completed_at=IF(tenant_id=VALUES(tenant_id),VALUES(completed_at),completed_at), error_text=IF(tenant_id=VALUES(tenant_id),VALUES(error_text),error_text), output_text=IF(tenant_id=VALUES(tenant_id),VALUES(output_text),output_text)"))) {
             statement.setString(1, run.id());
             statement.setString(2, TenantContext.get());
             statement.setString(3, run.parentRunId());
@@ -96,20 +110,40 @@ public class MariaDbRunStore implements RunStore {
             statement.setString(8, run.stepId());
             statement.setString(9, run.agentId());
             statement.setString(10, run.modelId());
-            statement.setTimestamp(11, Timestamp.from(run.startedAt()));
-            setTimestamp(statement, 12, run.completedAt());
-            statement.setString(13, run.error());
-            statement.setString(14, run.output());
+            statement.setString(11, run.workspaceId());
+            statement.setString(12, run.userId());
+            statement.setTimestamp(13, Timestamp.from(run.startedAt()));
+            setTimestamp(statement, 14, run.completedAt());
+            statement.setString(15, run.error());
+            statement.setString(16, run.output());
             statement.executeUpdate();
+            }
+            if (!insertOnly) {
+                try (PreparedStatement verify = connection.prepareStatement("SELECT tenant_id FROM aster_run WHERE id=?")) {
+                    verify.setString(1, run.id());
+                    try (ResultSet rows = verify.executeQuery()) {
+                        if (!rows.next() || !TenantContext.get().equals(rows.getString(1)))
+                            throw new SQLException("run ID is unavailable");
+                    }
+                }
+            }
+            connection.commit();
+            } catch (SQLException | RuntimeException exception) {
+                connection.rollback();
+                throw exception;
+            }
         }
     }
 
     @Override
     public boolean compareAndSetStatus(RunData expected, RunData next) throws SQLException {
-        try (Connection connection = connection();
-             PreparedStatement statement = connection.prepareStatement(
+        try (Connection connection = connection()) {
+            connection.setAutoCommit(false);
+            try {
+            lockRunConversation(connection, next);
+            try (PreparedStatement statement = connection.prepareStatement(
                      "UPDATE aster_run SET parent_run_id=?, kind=?, status=?, conversation_id=?, plan_id=?, step_id=?, "
-                             + "agent_id=?, model_id=?, started_at=?, completed_at=?, error_text=?, output_text=? "
+                             + "agent_id=?, model_id=?, workspace_id=?, user_id=?, started_at=?, completed_at=?, error_text=?, output_text=? "
                              + "WHERE id=? AND tenant_id=? AND status=?")) {
             statement.setString(1, next.parentRunId());
             statement.setString(2, next.kind().value());
@@ -119,14 +153,23 @@ public class MariaDbRunStore implements RunStore {
             statement.setString(6, next.stepId());
             statement.setString(7, next.agentId());
             statement.setString(8, next.modelId());
-            statement.setTimestamp(9, Timestamp.from(next.startedAt()));
-            setTimestamp(statement, 10, next.completedAt());
-            statement.setString(11, next.error());
-            statement.setString(12, next.output());
-            statement.setString(13, expected.id());
-            statement.setString(14, TenantContext.get());
-            statement.setString(15, expected.status().value());
-            return statement.executeUpdate() == 1;
+            statement.setString(9, next.workspaceId());
+            statement.setString(10, next.userId());
+            statement.setTimestamp(11, Timestamp.from(next.startedAt()));
+            setTimestamp(statement, 12, next.completedAt());
+            statement.setString(13, next.error());
+            statement.setString(14, next.output());
+            statement.setString(15, expected.id());
+            statement.setString(16, TenantContext.get());
+            statement.setString(17, expected.status().value());
+            boolean updated = statement.executeUpdate() == 1;
+            connection.commit();
+            return updated;
+            }
+            } catch (SQLException | RuntimeException exception) {
+                connection.rollback();
+                throw exception;
+            }
         }
     }
 
@@ -143,10 +186,11 @@ public class MariaDbRunStore implements RunStore {
         try (Connection connection = connection()) {
             connection.setAutoCommit(false);
             try {
+                lockRunConversation(connection, next);
                 int updated;
                 try (PreparedStatement statement = connection.prepareStatement(
                         "UPDATE aster_run SET parent_run_id=?, kind=?, status=?, conversation_id=?, plan_id=?, step_id=?, "
-                               + "agent_id=?, model_id=?, started_at=?, completed_at=?, error_text=?, output_text=? "
+                               + "agent_id=?, model_id=?, workspace_id=?, user_id=?, started_at=?, completed_at=?, error_text=?, output_text=? "
                                 + "WHERE id=? AND tenant_id=? AND status=?")) {
                     statement.setString(1, next.parentRunId());
                     statement.setString(2, next.kind().value());
@@ -156,13 +200,15 @@ public class MariaDbRunStore implements RunStore {
                     statement.setString(6, next.stepId());
                     statement.setString(7, next.agentId());
                     statement.setString(8, next.modelId());
-                    statement.setTimestamp(9, Timestamp.from(next.startedAt()));
-                    setTimestamp(statement, 10, next.completedAt());
-                    statement.setString(11, next.error());
-                    statement.setString(12, next.output());
-                    statement.setString(13, expected.id());
-                    statement.setString(14, TenantContext.get());
-                    statement.setString(15, expected.status().value());
+                    statement.setString(9, next.workspaceId());
+                    statement.setString(10, next.userId());
+                    statement.setTimestamp(11, Timestamp.from(next.startedAt()));
+                    setTimestamp(statement, 12, next.completedAt());
+                    statement.setString(13, next.error());
+                    statement.setString(14, next.output());
+                    statement.setString(15, expected.id());
+                    statement.setString(16, TenantContext.get());
+                    statement.setString(17, expected.status().value());
                     updated = statement.executeUpdate();
                 }
                 if (updated != 1) {
@@ -175,6 +221,33 @@ public class MariaDbRunStore implements RunStore {
             } catch (Exception exception) {
                 connection.rollback();
                 throw exception;
+            }
+        }
+    }
+
+    protected void lockRunConversation(Connection connection, RunData run) throws SQLException {
+        if (run.status().terminal() || run.conversationId() == null || run.conversationId().isBlank()) return;
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT workspace_id FROM aster_conversation WHERE id=? AND tenant_id=? AND retired=0 FOR UPDATE")) {
+            statement.setString(1, run.conversationId());
+            statement.setString(2, TenantContext.get());
+            try (ResultSet rows = statement.executeQuery()) {
+                if (!rows.next()) throw new SQLException("run conversation is unavailable");
+                String workspace = rows.getString(1);
+                if (run.workspaceId() != null && !run.workspaceId().equals(workspace))
+                    throw new SQLException("run workspace does not match its conversation");
+            }
+        }
+        try (PreparedStatement lifecycle = connection.prepareStatement(
+                "SELECT event_type FROM aster_session_event WHERE session_id=? AND tenant_id=? "
+                        + "AND event_type IN (?, ?) ORDER BY sequence_no DESC LIMIT 1")) {
+            lifecycle.setString(1, run.conversationId());
+            lifecycle.setString(2, TenantContext.get());
+            lifecycle.setString(3, io.github.git13166956007.aster.session.event.SessionEventTypes.CREATED);
+            lifecycle.setString(4, io.github.git13166956007.aster.session.event.SessionEventTypes.DELETED);
+            try (ResultSet rows = lifecycle.executeQuery()) {
+                if (!rows.next() || io.github.git13166956007.aster.session.event.SessionEventTypes.DELETED.equals(rows.getString(1)))
+                    throw new SQLException("run conversation is unavailable");
             }
         }
     }
@@ -441,7 +514,8 @@ public class MariaDbRunStore implements RunStore {
                     "CREATE TABLE IF NOT EXISTS aster_run (id CHAR(36) NOT NULL PRIMARY KEY, parent_run_id CHAR(36) NULL, "
                             + "tenant_id VARCHAR(128) NOT NULL DEFAULT 'default', "
                              + "kind VARCHAR(32) NOT NULL, status VARCHAR(16) NOT NULL, conversation_id CHAR(36) NULL, "
-                             + "plan_id VARCHAR(64) NULL, step_id VARCHAR(64) NULL, agent_id VARCHAR(64) NULL, model_id VARCHAR(64) NULL, "
+                            + "plan_id VARCHAR(64) NULL, step_id VARCHAR(64) NULL, agent_id VARCHAR(64) NULL, model_id VARCHAR(64) NULL, "
+                            + "workspace_id VARCHAR(64) NULL, user_id VARCHAR(128) NULL, "
                              + "started_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), completed_at TIMESTAMP(3) NULL, error_text LONGTEXT NULL, "
                              + "output_text LONGTEXT NULL, INDEX idx_aster_run_parent (parent_run_id), INDEX idx_aster_run_plan (plan_id), "
                              + "INDEX idx_aster_run_conversation (conversation_id), INDEX idx_aster_run_started (started_at), "
@@ -453,6 +527,16 @@ public class MariaDbRunStore implements RunStore {
         }
         try {
             addRunTenantColumn();
+            try (Connection connection = connection();
+                 PreparedStatement alter = connection.prepareStatement(
+                         "ALTER TABLE aster_run ADD COLUMN IF NOT EXISTS workspace_id VARCHAR(64) NULL")) {
+                alter.executeUpdate();
+            }
+            try (Connection connection = connection();
+                 PreparedStatement alter = connection.prepareStatement(
+                         "ALTER TABLE aster_run ADD COLUMN IF NOT EXISTS user_id VARCHAR(128) NULL")) {
+                alter.executeUpdate();
+            }
             preserveStartedAt();
         } catch (SQLException exception) {
             throw new IllegalStateException("failed to initialize run tenant schema", exception);
@@ -524,6 +608,7 @@ public class MariaDbRunStore implements RunStore {
         return new RunData(rows.getString("id"), rows.getString("tenant_id"), rows.getString("parent_run_id"), RunKind.parse(rows.getString("kind")),
                 RunStatus.parse(rows.getString("status")), rows.getString("conversation_id"), rows.getString("plan_id"),
                 rows.getString("step_id"), rows.getString("agent_id"), rows.getString("model_id"),
+                rows.getString("workspace_id"), rows.getString("user_id"),
                 instant(rows.getTimestamp("started_at")), nullableInstant(rows.getTimestamp("completed_at")),
                 rows.getString("error_text"), rows.getString("output_text"));
     }

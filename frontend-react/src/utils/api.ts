@@ -32,6 +32,15 @@ export type ConversationSummary = {
   title: string;
   messageCount: number;
   updatedAt: string;
+  workspaceId?: string | null;
+};
+
+export type ConversationContext = {
+  conversationId: string;
+  messageCount: number;
+  estimatedTokens: number;
+  maxTokens: number;
+  truncated: boolean;
 };
 
 export type ConversationTodo = {
@@ -45,6 +54,7 @@ export type ConversationTodo = {
 };
 
 export type ConversationMessage = {
+  eventId?: string | null;
   runId?: string | null;
   role: "user" | "assistant" | "tool" | string;
   content: string;
@@ -118,6 +128,8 @@ export type SkillSummary = {
   enabled?: boolean;
   version?: string;
   content?: string;
+  source?: "builtin" | "tenant" | "workspace";
+  resources?: string[];
 };
 
 export type MemorySummary = {
@@ -139,8 +151,32 @@ export type WorkspaceSummary = {
   name: string;
   directory: string;
   active?: boolean;
+  enabled?: boolean;
   writeEnabled?: boolean;
   maxReadBytes?: number;
+  ownerUserId?: string;
+  kind?: string;
+};
+
+export type WorkspaceMemoryDocument = {
+  workspaceId: string;
+  path: string;
+  version: string;
+  characters: number;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+  hasMore: boolean;
+  content: string;
+};
+
+export type MemoryCharacterPage = {
+  version: string;
+  offset: number;
+  nextOffset: number;
+  totalCharacters: number;
+  hasMore: boolean;
+  content: string;
 };
 
 export type TeamSummary = {
@@ -244,7 +280,12 @@ async function consumeEventStream(
 ): Promise<boolean> {
   if (!response.ok || !response.body) {
     const text = await response.text().catch(() => "");
-    throw new HttpResponseError(response.status, text || `HTTP ${response.status}`);
+    let message = text || `HTTP ${response.status}`;
+    try {
+      const payload = JSON.parse(text);
+      message = String(payload.message || payload.error || message);
+    } catch { /* Preserve non-JSON errors. */ }
+    throw new HttpResponseError(response.status, message);
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -343,6 +384,35 @@ export const api = {
     }
     if (!await consumeEventStream(response, onEvent)) throw new StreamInterruptedError();
   },
+  retryVersions: (conversationId: string, eventId: string) =>
+    request<Array<{ conversationId: string; questionEventId: string }>>(
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(eventId)}/versions`),
+  retryStream: async (conversationId: string, eventId: string, options: Json,
+    onEvent: (event: string, data: any) => void, signal?: AbortSignal) => {
+    const path = `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(eventId)}/retry/stream`;
+    let receivedReady = false;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        let response: Response;
+        try { response = await fetch(path, {
+          method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+          body: JSON.stringify(options), signal,
+        }); } catch (error) {
+          if ((error as { name?: string })?.name === "AbortError") throw error;
+          throw new StreamInterruptedError();
+        }
+        const complete = await consumeEventStream(response, (event, data) => {
+          if (event === "ready") receivedReady = true;
+          onEvent(event, data);
+        });
+        if (!complete) throw new StreamInterruptedError();
+        return;
+      } catch (error) {
+        if (!(error instanceof StreamInterruptedError)) throw error;
+        if (receivedReady || attempt === 1) throw new StreamInterruptedError();
+      }
+    }
+  },
   approveRun: (id: string, approved: boolean, apiKey?: string) =>
     request<ChatResponse>(`/api/v1/runs/${id}/approval`, jsonBody({ approved, apiKey })),
   approveRunStream: async (
@@ -381,9 +451,23 @@ export const api = {
     return response.json() as Promise<AttachmentSummary>;
   },
 
-  conversations: () => request<ConversationSummary[]>("/api/v1/conversations"),
+  conversations: () => request<ConversationSummary[]>("/api/v1/conversations?limit=200"),
+  createConversation: async (workspaceId: string) => {
+    try {
+      return await request<{ id: string }>("/api/v1/conversations", jsonBody({ workspaceId }));
+    } catch (error) {
+      if (error instanceof HttpResponseError && error.status === 405)
+        throw new HttpResponseError(405, "当前后端版本不支持新建会话，请更新并重启后端服务。");
+      throw error;
+    }
+  },
   conversationMessages: (id: string) =>
     request<ConversationMessage[]>(`/api/v1/conversations/${id}/messages`),
+  conversationContext: (id: string, modelId: string) =>
+    request<ConversationContext>(`/api/v1/conversations/${encodeURIComponent(id)}/context${modelId ? `?modelId=${encodeURIComponent(modelId)}` : ""}`),
+  compactConversation: (id: string, modelId: string) =>
+    request<{ compacted: boolean; estimatedTokens: number; maxTokens: number; beforeEstimatedTokens: number }>(
+      `/api/v1/conversations/${encodeURIComponent(id)}/compact`, jsonBody({ modelId: modelId || null })),
   deleteConversation: (id: string) =>
     request<unknown>(`/api/v1/conversations/${id}`, { method: "DELETE" }),
 
@@ -429,23 +513,107 @@ export const api = {
   disconnectMcp: (id: string) =>
     request<unknown>(`/api/v1/mcp/servers/${id}/disconnect`, { method: "POST" }),
 
-  skills: () => request<SkillSummary[]>("/api/v1/skills"),
+  skills: (workspaceId?: string) => request<SkillSummary[]>(`/api/v1/skills${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
   createSkill: (body: Json) => request<SkillSummary>("/api/v1/skills", jsonBody(body)),
-  updateSkill: (id: string, body: Json) =>
-    request<SkillSummary>(`/api/v1/skills/${encodeURIComponent(id)}`, {
+  draftSkill: (goal: string, modelId?: string) =>
+    request<{ content: string }>("/api/v1/skills/draft", jsonBody({ goal, modelId: modelId || null })),
+  createWorkspaceSkill: (workspaceId: string, body: Json) =>
+    request<SkillSummary>(`/api/v1/skills/workspace?workspaceId=${encodeURIComponent(workspaceId)}`, jsonBody(body)),
+  updateSkill: (id: string, body: Json, workspaceId?: string) =>
+    request<SkillSummary>(`/api/v1/skills/${encodeURIComponent(id)}${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
-  deleteSkill: (id: string) =>
-    request<unknown>(`/api/v1/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  deleteSkill: (id: string, workspaceId?: string) =>
+    request<unknown>(`/api/v1/skills/${encodeURIComponent(id)}${workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""}`, { method: "DELETE" }),
   refreshSkills: () => request<unknown>("/api/v1/skills/refresh", { method: "POST" }),
+  previewSkillArchive: (file: File) => {
+    const body = new FormData(); body.append("file", file);
+    return request<{ files: string[]; containsScripts: boolean; instructions: string }>("/api/v1/skills/import/preview", { method: "POST", body, headers: {} });
+  },
+  importSkillArchive: (id: string, file: File, workspaceId?: string) => {
+    const body = new FormData(); body.append("file", file);
+    const workspace = workspaceId ? `&workspaceId=${encodeURIComponent(workspaceId)}` : "";
+    return request<SkillSummary>(`/api/v1/skills/import?id=${encodeURIComponent(id)}${workspace}`, { method: "POST", body, headers: {} });
+  },
+  skillResource: (id: string, path: string, offset: number, workspaceId?: string) =>
+    request<{ text: string | null; base64: string; nextOffset: number; hasMore: boolean; truncated: boolean }>(
+      `/api/v1/skills/${encodeURIComponent(id)}/resources?path=${encodeURIComponent(path)}&offset=${offset}${workspaceId ? `&workspaceId=${encodeURIComponent(workspaceId)}` : ""}`),
 
   memories: (namespace: string, subjectKey: string) =>
     request<MemorySummary[]>(
       `/api/v1/memories?namespace=${encodeURIComponent(namespace)}&subjectKey=${encodeURIComponent(subjectKey)}`,
     ),
 
+  workspaceMemory: (workspaceId: string, offset = 0, limit = 1200) =>
+    request<WorkspaceMemoryDocument>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/memory?offset=${offset}&limit=${limit}`,
+    ),
+  workspaceMemoryCharacters: (workspaceId: string, offset = 0, version?: string) =>
+    request<MemoryCharacterPage>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/memory/characters?offset=${offset}&limit=4000${version ? `&version=${encodeURIComponent(version)}` : ""}`),
+  replaceWorkspaceMemoryCharacters: (workspaceId: string, version: string, start: number, end: number, content: string) =>
+    request<MemoryCharacterPage>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/memory/characters`, {
+      method: "PUT", body: JSON.stringify({ version, start, end, content }),
+    }),
+  userMemoryCharacters: (offset = 0, version?: string) =>
+    request<MemoryCharacterPage>(`/api/v1/users/me/memory/characters?offset=${offset}&limit=4000${version ? `&version=${encodeURIComponent(version)}` : ""}`),
+  replaceUserMemoryCharacters: (version: string, start: number, end: number, content: string) =>
+    request<MemoryCharacterPage>("/api/v1/users/me/memory/characters", {
+      method: "PUT", body: JSON.stringify({ version, start, end, content }),
+    }),
+  saveWorkspaceMemory: (workspaceId: string, version: string, content: string) =>
+    request<WorkspaceMemoryDocument>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/memory`, {
+      method: "PUT",
+      body: JSON.stringify({ version, content }),
+    }),
+  replaceWorkspaceMemoryRange: (
+    workspaceId: string, version: string, startLine: number, endLine: number, content: string,
+  ) =>
+    request<WorkspaceMemoryDocument>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/memory/range`,
+      { method: "PUT", body: JSON.stringify({ version, startLine, endLine, content }) },
+    ),
+  userMemory: (offset = 0, limit = 1200) =>
+    request<WorkspaceMemoryDocument>(
+      `/api/v1/users/me/memory?offset=${offset}&limit=${limit}`,
+    ),
+  saveUserMemory: (version: string, content: string) =>
+    request<WorkspaceMemoryDocument>("/api/v1/users/me/memory", {
+      method: "PUT",
+      body: JSON.stringify({ version, content }),
+    }),
+  replaceUserMemoryRange: (
+    version: string, startLine: number, endLine: number, content: string,
+  ) =>
+    request<WorkspaceMemoryDocument>("/api/v1/users/me/memory/range", {
+      method: "PUT",
+      body: JSON.stringify({ version, startLine, endLine, content }),
+    }),
+
   workspaces: () => request<WorkspaceSummary[]>("/api/v1/workspaces"),
+  activeWorkspace: () => request<WorkspaceSummary>("/api/v1/workspaces/active"),
+  createWorkspace: (body: Json) => request<WorkspaceSummary>("/api/v1/workspaces", jsonBody(body)),
+  updateWorkspace: (id: string, body: Json) =>
+    request<WorkspaceSummary>(`/api/v1/workspaces/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  activateWorkspace: (id: string) =>
+    request<WorkspaceSummary>(`/api/v1/workspaces/${encodeURIComponent(id)}/activate`, { method: "POST" }),
+  workspaceMembers: (id: string) =>
+    request<Array<{ workspaceId: string; userId: string; role: string }>>(
+      `/api/v1/workspaces/${encodeURIComponent(id)}/members`,
+    ),
+  addWorkspaceMember: (id: string, userId: string, role: string) =>
+    request<unknown>(`/api/v1/workspaces/${encodeURIComponent(id)}/members`, {
+      method: "POST",
+      body: JSON.stringify({ userId, role }),
+    }),
+  removeWorkspaceMember: (id: string, userId: string) =>
+    request<unknown>(`/api/v1/workspaces/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, {
+      method: "DELETE",
+    }),
+  workspaceUsage: () => request<Record<string, number>>("/api/v1/workspaces/usage"),
   teams: () => request<TeamSummary[]>("/api/v1/teams"),
   runs: (conversationId?: string) => request<RunSummary[]>(
     conversationId ? `/api/v1/runs?conversationId=${encodeURIComponent(conversationId)}` : "/api/v1/runs",

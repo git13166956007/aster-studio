@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /** In-memory API key store for non-persistent mode and testing. */
 public final class InMemoryApiKeyStore implements ApiKeyStore {
     private final Map<String, Principal> keys = new ConcurrentHashMap<String, Principal>();
+    private final java.util.Set<String> users = ConcurrentHashMap.newKeySet();
 
     @Override
     public void register(String apiKey, Principal principal) {
@@ -14,6 +15,7 @@ public final class InMemoryApiKeyStore implements ApiKeyStore {
             throw new IllegalArgumentException("apiKey and principal are required");
         }
         keys.put(ApiKeyStore.sha256(apiKey), principal);
+        registerUser(principal);
     }
 
     @Override
@@ -25,5 +27,15 @@ public final class InMemoryApiKeyStore implements ApiKeyStore {
     @Override
     public boolean isEmpty() {
         return keys.isEmpty();
+    }
+
+    @Override
+    public boolean userExists(String tenantId, String userId) {
+        return users.contains(tenantId + "\u0000" + userId);
+    }
+
+    @Override
+    public void registerUser(Principal principal) {
+        if (principal != null) users.add(principal.tenantId() + "\u0000" + principal.userId());
     }
 }

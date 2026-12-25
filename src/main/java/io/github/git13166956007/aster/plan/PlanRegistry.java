@@ -8,15 +8,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import io.github.git13166956007.aster.security.TenantContext;
+import io.github.git13166956007.aster.workspace.WorkspaceRegistry;
 
 public final class PlanRegistry {
     private final PlanStore store;
+    private final WorkspaceRegistry workspaces;
     private final Map<String, PlanData> plans = new LinkedHashMap<String, PlanData>();
     private final Map<String, List<PlanStepData>> steps = new LinkedHashMap<String, List<PlanStepData>>();
     private String loadedTenant;
 
     public PlanRegistry(PlanStore store) {
+        this(store, null);
+    }
+
+    public PlanRegistry(PlanStore store, WorkspaceRegistry workspaces) {
         this.store = store;
+        this.workspaces = workspaces;
         this.loadedTenant = TenantContext.get();
         try {
             for (PlanData plan : store.listPlans()) {
@@ -30,13 +37,19 @@ public final class PlanRegistry {
 
     public synchronized List<Plan> list() {
         reloadForCurrentTenant();
+        return plans.values().stream().filter(this::canAccess).map(this::view).toList();
+    }
+
+    /** Tenant-scoped inventory used only by the recovery coordinator. */
+    public synchronized List<Plan> recoveryPlans() {
+        reloadForCurrentTenant();
         return plans.values().stream().map(this::view).toList();
     }
 
     public synchronized Plan find(String id) {
         reloadForCurrentTenant();
         PlanData plan = plans.get(id);
-        return plan == null ? null : view(plan);
+        return plan == null || !canAccess(plan) ? null : view(plan);
     }
 
     public synchronized Plan create(String title, String goal, String agentId, String modelId,
@@ -52,7 +65,8 @@ public final class PlanRegistry {
         String planId = UUID.randomUUID().toString();
         Instant now = Instant.now();
         PlanStatus status = approvalRequired ? PlanStatus.DRAFT : PlanStatus.APPROVED;
-        PlanData plan = new PlanData(planId, TenantContext.get(), required(title, "title"), required(goal, "goal"),
+        PlanData plan = new PlanData(planId, TenantContext.get(), currentUserId(), currentWorkspaceId(),
+                required(title, "title"), required(goal, "goal"),
                 blankToNull(agentId), blankToNull(modelId), approvalRequired, maxConcurrency, status, now, now);
         List<PlanStepData> planSteps = new ArrayList<PlanStepData>();
         if (inputs == null || inputs.isEmpty()) throw new IllegalArgumentException("steps must not be empty");
@@ -95,7 +109,8 @@ public final class PlanRegistry {
                     required(edit.title(), "step.title"), required(edit.instruction(), "step.instruction"),
                     step.status(), step.result(), step.attempts(), step.maxAttempts()));
         }
-        PlanData next = new PlanData(current.id(), current.tenantId(), required(title, "title"), required(goal, "goal"),
+        PlanData next = new PlanData(current.id(), current.tenantId(), current.ownerUserId(), current.workspaceId(),
+                required(title, "title"), required(goal, "goal"),
                 current.agentId(), current.modelId(), current.approvalRequired(), current.maxConcurrency(),
                 current.status(), current.createdAt(), Instant.now());
         try { store.updateDraft(next, updated); }
@@ -224,7 +239,7 @@ public final class PlanRegistry {
 
     public synchronized boolean delete(String id) {
         reloadForCurrentTenant();
-        if (!plans.containsKey(id)) return false;
+        if (!plans.containsKey(id) || !canAccess(plans.get(id))) return false;
         try {
             store.deletePlan(id);
             plans.remove(id);
@@ -275,7 +290,8 @@ public final class PlanRegistry {
     }
 
     private static PlanData withStatus(PlanData plan, PlanStatus status) {
-        return new PlanData(plan.id(), plan.tenantId(), plan.title(), plan.goal(), plan.agentId(), plan.modelId(),
+        return new PlanData(plan.id(), plan.tenantId(), plan.ownerUserId(), plan.workspaceId(),
+                plan.title(), plan.goal(), plan.agentId(), plan.modelId(),
                 plan.approvalRequired(), plan.maxConcurrency(), status, plan.createdAt(), Instant.now());
     }
 
@@ -314,8 +330,34 @@ public final class PlanRegistry {
     private PlanData require(String id) {
         reloadForCurrentTenant();
         PlanData plan = plans.get(id);
-        if (plan == null) throw new IllegalArgumentException("unknown plan: " + id);
+        if (plan == null || !canAccess(plan)) throw new IllegalArgumentException("unknown plan: " + id);
         return plan;
+    }
+
+    private boolean canAccess(PlanData plan) {
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+        if (principal != null && principal.hasRole("system")) return true;
+        if (workspaces != null && plan.workspaceId() != null
+                && workspaces.membership(plan.workspaceId()) == null) return false;
+        if (plan.ownerUserId() == null || plan.ownerUserId().isBlank()) {
+            return principal != null && principal.hasRole("admin");
+        }
+        return principal == null ? "local".equals(plan.ownerUserId())
+                : principal.userId().equals(plan.ownerUserId()) || principal.hasRole("admin");
+    }
+
+    private static String currentUserId() {
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+        return principal == null ? "local" : principal.userId();
+    }
+
+    private String currentWorkspaceId() {
+        if (workspaces == null) return null;
+        try {
+            return workspaces.current().id();
+        } catch (RuntimeException exception) {
+            return null;
+        }
     }
 
     private static String required(String value, String field) {

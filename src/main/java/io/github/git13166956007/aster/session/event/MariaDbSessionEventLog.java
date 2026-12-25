@@ -27,6 +27,8 @@ public final class MariaDbSessionEventLog implements SessionEventLog {
         this.password = password;
         this.objectMapper = objectMapper == null ? new ObjectMapper() : objectMapper;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_session_event", "aster_session_event_head");
     }
 
     private static String tenantId() {
@@ -152,6 +154,18 @@ public final class MariaDbSessionEventLog implements SessionEventLog {
     }
 
     @Override
+    public synchronized long lastSequence(String sessionId) throws Exception {
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(
+                "SELECT COALESCE(MAX(sequence_no), 0) FROM aster_session_event WHERE session_id=? AND tenant_id=?")) {
+            statement.setString(1, sessionId);
+            statement.setString(2, tenantId());
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? rows.getLong(1) : 0;
+            }
+        }
+    }
+
+    @Override
     public synchronized SessionEventPage read(String sessionId, long afterSequence, int limit) throws Exception {
         if (sessionId == null || sessionId.isBlank()) throw new IllegalArgumentException("session ID is required");
         if (afterSequence < 0) throw new IllegalArgumentException("session event sequence must not be negative");
@@ -206,8 +220,9 @@ public final class MariaDbSessionEventLog implements SessionEventLog {
     private SessionEvent readById(Connection connection, String eventId) throws Exception {
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT id, session_id, sequence_no, occurred_at, event_type, payload_json "
-                        + "FROM aster_session_event WHERE id=?")) {
+                        + "FROM aster_session_event WHERE id=? AND tenant_id=?")) {
             statement.setString(1, eventId);
+            statement.setString(2, tenantId());
             try (ResultSet rows = statement.executeQuery()) {
                 if (!rows.next()) return null;
                 return new SessionEvent(rows.getString("id"), rows.getString("session_id"),
@@ -234,10 +249,11 @@ public final class MariaDbSessionEventLog implements SessionEventLog {
         try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(
                      "CREATE TABLE IF NOT EXISTS aster_session_event ("
-                             + "id CHAR(36) NOT NULL PRIMARY KEY, session_id CHAR(36) NOT NULL, "
+                             + "id CHAR(36) NOT NULL, session_id CHAR(36) NOT NULL, "
                              + "sequence_no BIGINT NOT NULL, occurred_at TIMESTAMP(3) NOT NULL, "
                              + "event_type VARCHAR(128) NOT NULL, payload_json LONGTEXT NOT NULL, "
                              + "tenant_id VARCHAR(128) NOT NULL DEFAULT 'default', "
+                             + "PRIMARY KEY (tenant_id, id), "
                              + "UNIQUE KEY uq_aster_session_event_sequence (session_id, tenant_id, sequence_no), "
                              + "INDEX idx_aster_session_event_session (session_id, tenant_id, sequence_no)) "
                              + "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")) {
@@ -245,6 +261,20 @@ public final class MariaDbSessionEventLog implements SessionEventLog {
             try (PreparedStatement alter = connection.prepareStatement(
                     "ALTER TABLE aster_session_event ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(128) NOT NULL DEFAULT 'default'")) {
                 alter.executeUpdate();
+            }
+            List<String> primary = new ArrayList<>();
+            try (ResultSet rows = connection.getMetaData().getPrimaryKeys(connection.getCatalog(), null, "aster_session_event")) {
+                var ordered = new java.util.TreeMap<Short, String>();
+                while (rows.next()) ordered.put(rows.getShort("KEY_SEQ"), rows.getString("COLUMN_NAME"));
+                primary.addAll(ordered.values());
+            }
+            if (primary.equals(List.of("id"))) {
+                try (PreparedStatement migrate = connection.prepareStatement(
+                        "ALTER TABLE aster_session_event DROP PRIMARY KEY, ADD PRIMARY KEY (tenant_id, id)")) {
+                    migrate.executeUpdate();
+                }
+            } else if (!primary.equals(List.of("tenant_id", "id"))) {
+                throw new SQLException("unsupported aster_session_event primary key: " + primary);
             }
             try (PreparedStatement head = connection.prepareStatement(
                     "CREATE TABLE IF NOT EXISTS aster_session_event_head ("

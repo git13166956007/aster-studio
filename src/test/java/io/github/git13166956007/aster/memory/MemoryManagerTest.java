@@ -71,4 +71,22 @@ class MemoryManagerTest {
             SecurityContext.clear();
         }
     }
+
+    @Test
+    void defaultTenantCannotReadOrModifyAnotherTenantsRecordsByIdOrNamespace() throws Exception {
+        MemoryManager manager = new MemoryManager(new InMemoryMemoryStore());
+        try {
+            SecurityContext.set(new Principal("alice", "tenant-a", Set.of()));
+            MemoryRecord saved = manager.save("conversation", "c-1", "fact", "private", null, 0.8);
+            SecurityContext.set(new Principal("bob", "default", Set.of()));
+            assertEquals(0, manager.list("tenant-a::conversation", "c-1", 10).size());
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> manager.update(saved.id(), null, "modified", null, null));
+            manager.delete(saved.id());
+            SecurityContext.set(new Principal("alice", "tenant-a", Set.of()));
+            assertEquals("private", manager.list("conversation", "c-1", 10).get(0).content());
+        } finally {
+            SecurityContext.clear();
+        }
+    }
 }

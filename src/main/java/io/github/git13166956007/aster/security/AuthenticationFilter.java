@@ -68,6 +68,7 @@ public final class AuthenticationFilter implements Filter {
                 var oidcPrincipal = oidcAuthenticator.authenticate(apiKey);
                 if (oidcPrincipal.isPresent()) {
                     rateLimiter.recordSuccess(clientKey);
+                    store.registerUser(oidcPrincipal.get());
                     SecurityContext.set(oidcPrincipal.get());
                     chain.doFilter(request, response);
                     return;
@@ -76,6 +77,7 @@ public final class AuthenticationFilter implements Filter {
             var principal = store.authenticate(apiKey);
             if (principal.isPresent()) {
                 rateLimiter.recordSuccess(clientKey);
+                store.registerUser(principal.get());
                 SecurityContext.set(principal.get());
                 chain.doFilter(request, response);
                 return;

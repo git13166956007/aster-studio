@@ -13,6 +13,24 @@ import tools.jackson.databind.node.ObjectNode;
 public final class SessionEventCodec {
     private SessionEventCodec() { }
 
+    /** Stable origin of a copied user message, used only by server-created retry branches. */
+    public record MessageOrigin(String conversationId, String eventId) { }
+
+    public static MessageOrigin messageOrigin(JsonNode payload, String conversationId, String eventId) {
+        JsonNode origin = payload.path("_asterRetryOrigin");
+        String sourceConversation = origin.path("conversationId").asString(null);
+        String sourceEvent = origin.path("eventId").asString(null);
+        return sourceConversation == null || sourceConversation.isBlank() || sourceEvent == null || sourceEvent.isBlank()
+                ? new MessageOrigin(conversationId, eventId) : new MessageOrigin(sourceConversation, sourceEvent);
+    }
+
+    public static ObjectNode copyWithMessageOrigin(JsonNode payload, MessageOrigin origin) {
+        if (!(payload instanceof ObjectNode object)) throw new IllegalArgumentException("invalid user message payload");
+        ObjectNode copy = object.deepCopy();
+        copy.putObject("_asterRetryOrigin").put("conversationId", origin.conversationId()).put("eventId", origin.eventId());
+        return copy;
+    }
+
     public static ObjectNode message(ObjectMapper mapper, ChatMessage message) {
         ObjectNode payload = mapper.createObjectNode();
         payload.put("role", message.role().value());

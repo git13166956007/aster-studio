@@ -19,6 +19,8 @@ public final class MariaDbChatTurnStore implements ChatTurnStore {
         this.username = username;
         this.password = password;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_chat_turn");
     }
 
     @Override

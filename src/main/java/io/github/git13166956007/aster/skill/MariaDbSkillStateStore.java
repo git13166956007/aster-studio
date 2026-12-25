@@ -19,6 +19,8 @@ public final class MariaDbSkillStateStore implements SkillStateStore {
         this.username = username;
         this.password = password;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_skill_state");
     }
 
     private static String tenantId() {

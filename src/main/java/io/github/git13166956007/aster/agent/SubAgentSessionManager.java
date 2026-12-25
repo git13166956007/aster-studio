@@ -47,7 +47,8 @@ public final class SubAgentSessionManager {
         String id = UUID.randomUUID().toString();
         Instant now = Instant.now();
         contexts.open(id, "Sub-agent: " + profile.name());
-        SubAgentSessionData session = new SubAgentSessionData(id, profile.id(), id,
+        SubAgentSessionData session = new SubAgentSessionData(id,
+                io.github.git13166956007.aster.security.TenantContext.get(), profile.id(), id,
                 SubAgentSessionStatus.OPEN, now, now);
         store.save(session);
         locks.put(id, new Object());
@@ -121,7 +122,7 @@ public final class SubAgentSessionManager {
             SubAgentSessionData current = require(id);
             String runId = activeRuns.get(id);
             if (runId != null) runner.cancel(runId);
-            SubAgentSessionData closed = new SubAgentSessionData(current.id(), current.profileId(),
+            SubAgentSessionData closed = new SubAgentSessionData(current.id(), current.tenantId(), current.profileId(),
                     current.conversationId(), SubAgentSessionStatus.CLOSED, current.createdAt(), Instant.now());
             store.save(closed);
             return SubAgentSession.from(closed);
@@ -174,7 +175,7 @@ public final class SubAgentSessionManager {
 
     private void touch(SubAgentSessionData session) throws Exception {
         if (session == null) return;
-        store.save(new SubAgentSessionData(session.id(), session.profileId(), session.conversationId(),
+        store.save(new SubAgentSessionData(session.id(), session.tenantId(), session.profileId(), session.conversationId(),
                 session.status(), session.createdAt(), Instant.now()));
     }
 

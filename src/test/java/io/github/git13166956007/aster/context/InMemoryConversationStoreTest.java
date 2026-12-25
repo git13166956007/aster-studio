@@ -16,6 +16,102 @@ import tools.jackson.databind.ObjectMapper;
 
 class InMemoryConversationStoreTest {
     @Test
+    void retryVersionsRemainAssociatedAcrossRepeatedBranches() throws Exception {
+        var store = new InMemoryConversationStore();
+        var context = new ContextManager(store, 20, 1000);
+        String id = context.open(null, "source");
+        store.append(id, "first-user", ChatMessage.user("earlier question"));
+        store.append(id, "first-answer", ChatMessage.assistant("earlier answer", List.of()));
+        store.append(id, "anchor-user", ChatMessage.user("retry question"));
+        store.append(id, "old-answer", ChatMessage.assistant("old answer", List.of()));
+        store.append(id, "later-user", ChatMessage.user("later question"));
+
+        var first = context.createRetryBranch(id, "anchor-user");
+        assertEquals(List.of("earlier question", "earlier answer", "retry question"),
+                store.replay(first.conversationId()).stream().map(ChatMessage::content).toList());
+        assertEquals(List.of("earlier question", "earlier answer"),
+                context.windowBeforeUserMessage(first.conversationId(), first.questionEventId(), 1000, null)
+                        .messages().stream().map(ChatMessage::content).toList());
+        store.append(first.conversationId(), ChatMessage.assistant("new answer", List.of()));
+        var second = context.createRetryBranch(first.conversationId(), first.questionEventId());
+        assertEquals(List.of("earlier question", "earlier answer", "retry question"),
+                store.replay(second.conversationId()).stream().map(ChatMessage::content).toList());
+        var versions = context.retryVersions(id, "anchor-user");
+        assertEquals(3, versions.size());
+        assertTrue(versions.contains(new ConversationStore.RetryVersion(id, "anchor-user")));
+        assertTrue(versions.contains(new ConversationStore.RetryVersion(first.conversationId(), first.questionEventId())));
+        assertTrue(versions.contains(new ConversationStore.RetryVersion(second.conversationId(), second.questionEventId())));
+        assertEquals(versions, context.retryVersions(first.conversationId(), first.questionEventId()));
+        assertEquals(5, store.replay(id).size());
+        String requestId = java.util.UUID.randomUUID().toString();
+        var once = context.createRetryBranch(id, "anchor-user", requestId);
+        var duplicate = context.createRetryBranch(id, "anchor-user", requestId);
+        assertEquals(once.conversationId(), duplicate.conversationId());
+        assertEquals(once.questionEventId(), duplicate.questionEventId());
+        assertTrue(store.delete(id));
+        var remaining = context.retryVersions(first.conversationId(), first.questionEventId());
+        assertEquals(3, remaining.size());
+        assertTrue(remaining.stream().noneMatch(version -> version.conversationId().equals(id)));
+    }
+
+    @Test
+    void anchoredForkCopiesOnlyHistoryBeforeTheSelectedUserMessage() throws Exception {
+        var store = new InMemoryConversationStore();
+        var context = new ContextManager(store, 20, 1000);
+        String id = context.open(null, "source");
+        store.append(id, "first-user", ChatMessage.user("earlier question"));
+        store.append(id, "first-assistant", ChatMessage.assistant("earlier answer", List.of()));
+        store.saveSummary(id, new ConversationSummary("earlier summary", 2));
+        store.append(id, "retry-anchor", ChatMessage.user("question to retry"));
+        store.append(id, "old-answer", ChatMessage.assistant("old answer", List.of()));
+        store.append(id, "later-user", ChatMessage.user("later question"));
+        store.saveSummary(id, new ConversationSummary("summary containing future messages", 5));
+
+        var fork = context.forkBeforeUserMessage(id, "retry-anchor", "retry");
+
+        assertEquals("question to retry", fork.question().content());
+        assertEquals(List.of("earlier question", "earlier answer"), store.replay(fork.conversationId()).stream()
+                .map(ChatMessage::content).toList());
+        assertEquals(new ConversationSummary("earlier summary", 2), store.loadSummary(fork.conversationId()));
+        assertEquals(5, store.replay(id).size());
+        assertEquals(new ConversationSummary("summary containing future messages", 5), store.loadSummary(id));
+    }
+
+    @Test
+    void anchoredForkRejectsNonUserOrForeignEventsWithoutPublishingAConversation() throws Exception {
+        var store = new InMemoryConversationStore();
+        var context = new ContextManager(store, 20, 1000);
+        String id = context.open(null, "source");
+        String other = context.open(null, "other");
+        store.append(id, "source-user", ChatMessage.user("question"));
+        store.append(id, "source-assistant", ChatMessage.assistant("answer", List.of()));
+        store.append(other, "other-user", ChatMessage.user("other question"));
+        int count = store.list(100).size();
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> context.forkBeforeUserMessage(id, "source-assistant", "retry"));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> context.forkBeforeUserMessage(id, "other-user", "retry"));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> context.forkBeforeUserMessage(id, "missing", "retry"));
+        assertEquals(count, store.list(100).size());
+    }
+
+    @Test
+    void windowDoesNotSkipMessagesWhenSummaryIsNotIncludedAndRejectsOversizeInput() throws Exception {
+        var store = new InMemoryConversationStore();
+        var context = new ContextManager(store, 20, 30);
+        String id = context.open(null, "budget");
+        context.append(id, ChatMessage.user("first"));
+        context.append(id, ChatMessage.user("second"));
+        store.saveSummary(id, new ConversationSummary("x".repeat(100), 2));
+        ModelTokenizer exact = message -> message.content() == null ? 0 : message.content().length();
+        assertEquals(List.of("first", "second"), context.window(id, 30, exact).messages().stream()
+                .map(ChatMessage::content).toList());
+        context.append(id, ChatMessage.user("x".repeat(31)));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> context.window(id, 30, exact));
+    }
+    @Test
     void keepsOnlyTheNewestHistoryWindow() throws Exception {
         InMemoryConversationStore store = new InMemoryConversationStore();
         String id = store.open(null, "test");
@@ -106,16 +202,33 @@ class InMemoryConversationStoreTest {
     }
 
     @Test
+    void summaryCoverageCountsAbsoluteMessagesNotTheTrimmedWindow() throws Exception {
+        InMemoryConversationStore store = new InMemoryConversationStore();
+        ContextManager context = new ContextManager(store, 2, 10_000);
+        String id = context.open(null, "absolute coverage");
+        for (int index = 0; index < 10; index++) {
+            context.append(id, ChatMessage.user("message-" + index));
+        }
+        store.saveSummary(id, new ConversationSummary("first seven messages summarized", 7));
+
+        ContextWindow window = context.window(id);
+
+        assertEquals(List.of("message-8", "message-9"),
+                window.messages().stream().filter(message -> !message.role().name().equals("SYSTEM"))
+                        .map(ChatMessage::content).toList());
+    }
+
+    @Test
     void compactsHistoryIntoAnIndependentRollingSummary() throws Exception {
         InMemoryConversationStore store = new InMemoryConversationStore();
-        ContextManager context = new ContextManager(store, 10, 16);
+        ContextManager context = new ContextManager(store, 10, 200);
         String id = context.open(null, "summary");
         context.append(id, ChatMessage.user("The release is Friday."));
         context.append(id, ChatMessage.assistant("Remember the migration checklist.", List.of()));
-        context.append(id, ChatMessage.user("The database backup is required."));
-        AtomicReference<String> prompt = new AtomicReference<String>();
+        context.append(id, ChatMessage.user("The database backup is required. " + "x".repeat(1000)));
+        StringBuilder prompt = new StringBuilder();
         ChatModel summarizer = (messages, tools) -> {
-            prompt.set(messages.get(1).content());
+            prompt.append(messages.get(1).content());
             return new ModelResponse("Release Friday; database backup required.",
                     List.of(), "stop");
         };
@@ -123,14 +236,16 @@ class InMemoryConversationStoreTest {
         assertEquals(true, context.compact(id, summarizer, null, null));
         ConversationSummary summary = store.loadSummary(id);
         assertEquals(3, summary.coveredMessageCount());
-        assertTrue(prompt.get().contains("The release is Friday."));
-        assertTrue(context.window(id).messages().get(0).content().startsWith("Conversation summary:"));
+        assertTrue(prompt.toString().contains("The release is Friday."));
+        assertTrue(context.window(id).messages().stream()
+                .anyMatch(message -> message.content().contains("Release Friday")));
         assertEquals(false, context.compact(id, summarizer, null, null));
 
+        prompt.setLength(0);
         context.append(id, ChatMessage.user("Use the staging environment first."));
         assertEquals(true, context.compact(id, summarizer, null, null));
         assertEquals(4, store.loadSummary(id).coveredMessageCount());
-        assertTrue(prompt.get().contains("Existing conversation summary:"));
+        assertTrue(prompt.toString().contains("Messages 3 through"));
     }
 
     @Test

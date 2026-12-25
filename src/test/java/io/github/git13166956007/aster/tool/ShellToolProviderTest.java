@@ -9,6 +9,7 @@ import io.github.git13166956007.aster.workspace.InMemoryWorkspaceStore;
 import io.github.git13166956007.aster.workspace.WorkspaceRegistry;
 import java.nio.file.Path;
 import java.util.Set;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
@@ -72,11 +73,37 @@ class ShellToolProviderTest {
         }
     }
 
+    @Test
+    void shellExecutionUsesTheConfiguredSandboxAndRejectsMissingSandbox() {
+        ShellToolProvider provider = new ShellToolProvider(
+                new io.github.git13166956007.aster.workspace.WorkspaceRegistry(
+                        new InMemoryWorkspaceStore(), root.toString(), 1_000_000, 1_000_000,
+                        true, 5, 1024, Set.of()),
+                MAPPER, new WorkspaceSandbox() {
+                    @Override
+                    public String id() {
+                        return "recording";
+                    }
+
+                    @Override
+                    public Process start(List<String> commandLine, Path workspaceRoot, Path workingDirectory,
+                                         String networkName) {
+                        throw new IllegalStateException("sandbox called");
+                    }
+                });
+        ToolRegistry registry = new ToolRegistry();
+        provider.register(registry);
+        IllegalStateException exception = assertThrows(IllegalStateException.class,
+                () -> registry.executeApproved("shell_exec", MAPPER.readTree("{\"command\":\"pwd\"}"), null));
+        assertTrue(exception.getMessage().contains("sandbox called"));
+        provider.close();
+    }
+
     private Fixture fixture(boolean writeEnabled, long maxOutputBytes) {
         ToolRegistry registry = new ToolRegistry();
         WorkspaceRegistry workspaces = new WorkspaceRegistry(new InMemoryWorkspaceStore(), root.toString(),
                 1_000_000, 1_000_000, writeEnabled, 5, maxOutputBytes, Set.of());
-        ShellToolProvider provider = new ShellToolProvider(workspaces, MAPPER);
+        ShellToolProvider provider = new ShellToolProvider(workspaces, MAPPER, new HostWorkspaceSandbox());
         provider.register(registry);
         return new Fixture(registry, provider);
     }

@@ -4,6 +4,9 @@ import io.github.git13166956007.aster.tool.ToolRegistry;
 import io.github.git13166956007.aster.tool.ToolApprovalRequiredException;
 import io.github.git13166956007.aster.skill.SkillRegistry;
 import io.github.git13166956007.aster.memory.MemoryManager;
+import io.github.git13166956007.aster.memory.WorkspaceMemoryDocument;
+import io.github.git13166956007.aster.memory.UserMemoryDocument;
+import io.github.git13166956007.aster.model.ModelTokenizer;
 import io.github.git13166956007.aster.run.Run;
 import io.github.git13166956007.aster.run.RunManager;
 import io.github.git13166956007.aster.run.RunSpec;
@@ -63,6 +66,7 @@ public final class AgentLoop implements AutoCloseable {
     private final Map<String, List<AgentTurn>> runTurns = new ConcurrentHashMap<String, List<AgentTurn>>();
     private volatile Scope runtimeScope;
     private final ThreadLocal<Scope> executionScopes = new ThreadLocal<Scope>();
+    private final ThreadLocal<String> fixedWorkspace = new ThreadLocal<String>();
     private volatile java.util.function.Function<ServiceKey<?>, PluginLease> serviceLeaser;
     private volatile RunMetrics metrics;
 
@@ -220,16 +224,22 @@ public final class AgentLoop implements AutoCloseable {
         persistAsyncRequest(runId, prompt, history, options);
         CompletableFuture<AgentRunResult> result = new CompletableFuture<AgentRunResult>();
         String tenant = io.github.git13166956007.aster.security.TenantContext.get();
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
         Future<?> task = asyncExecutor.submit(() -> {
-            io.github.git13166956007.aster.security.TenantContext.set(tenant);
+            if (principal != null) io.github.git13166956007.aster.security.SecurityContext.set(principal);
+            else io.github.git13166956007.aster.security.TenantContext.set(tenant);
+            String previousFixedWorkspace = fixedWorkspace.get();
+            if (context != null && context.workspaceId() != null) fixedWorkspace.set(context.workspaceId());
             try {
                 result.complete(runResolved(prompt, apiKey, history, options, context, runId));
             } catch (Throwable exception) {
                 result.completeExceptionally(exception);
             } finally {
-                io.github.git13166956007.aster.security.TenantContext.clear();
+                if (previousFixedWorkspace == null) fixedWorkspace.remove(); else fixedWorkspace.set(previousFixedWorkspace);
+                io.github.git13166956007.aster.security.SecurityContext.clear();
                 activeRuns.remove(runId);
                 cancelledRuns.remove(runId);
+                fixedWorkspace.remove();
             }
         });
         activeRuns.put(runId, task);
@@ -432,6 +442,20 @@ public final class AgentLoop implements AutoCloseable {
 
     private MemoryManager memoryManager() { return optional(AsterServices.MEMORIES); }
 
+    private WorkspaceMemoryDocument workspaceMemoryDocument() {
+        return optional(AsterServices.WORKSPACE_MEMORY);
+    }
+
+    private UserMemoryDocument userMemoryDocument() {
+        return optional(AsterServices.USER_MEMORY);
+    }
+
+    String workspaceIdForToolContext() {
+        var context = ToolExecutionContext.current();
+        if (context != null && context.workspaceId() != null) return context.workspaceId();
+        return fixedWorkspace.get();
+    }
+
     private RunManager runManager() { return optional(AsterServices.RUNS); }
 
     private ContextManager contextManager() { return optional(AsterServices.CONTEXT); }
@@ -460,8 +484,9 @@ public final class AgentLoop implements AutoCloseable {
     private ModelResponse complete(ChatModel activeModel, String runId, List<ChatMessage> messages,
                                    List<ToolDefinition> definitions, String apiKey, String modelId,
                                    ExecutionBudget budget) throws Exception {
+        List<ChatMessage> boundedMessages = requestWithinWindow(activeModel, messages, definitions, modelId);
         EventBus bus = eventBus();
-        AgentEvents.ModelRequest request = new AgentEvents.ModelRequest(runId, messages, definitions, apiKey, modelId, false);
+        AgentEvents.ModelRequest request = new AgentEvents.ModelRequest(runId, boundedMessages, definitions, apiKey, modelId, false);
         if (bus != null) request = bus.rewrite(AgentEvents.MODEL_REQUEST, request);
         AgentEvents.ModelRequest finalRequest = request;
         ModelResponse response = runWithBudget(() -> activeModel.complete(finalRequest.messages(), finalRequest.tools(),
@@ -474,8 +499,9 @@ public final class AgentLoop implements AutoCloseable {
     private ModelResponse stream(ChatModel activeModel, String runId, List<ChatMessage> messages,
                                  List<ToolDefinition> definitions, String apiKey, String modelId,
                                  AgentStreamListener listener, ExecutionBudget budget) throws Exception {
+        List<ChatMessage> boundedMessages = requestWithinWindow(activeModel, messages, definitions, modelId);
         EventBus bus = eventBus();
-        AgentEvents.ModelRequest request = new AgentEvents.ModelRequest(runId, messages, definitions, apiKey, modelId, true);
+        AgentEvents.ModelRequest request = new AgentEvents.ModelRequest(runId, boundedMessages, definitions, apiKey, modelId, true);
         if (bus != null) request = bus.rewrite(AgentEvents.MODEL_REQUEST, request);
         RunDeltaBuffer deltaBuffer = new RunDeltaBuffer(runId, runManager(), listener);
         ModelStreamListener streamListener = new ModelStreamListener() {
@@ -508,6 +534,51 @@ public final class AgentLoop implements AutoCloseable {
         } catch (Exception exception) {
             throw new IllegalStateException("model stream event rejected", exception);
         }
+    }
+
+    /**
+     * Applies one final guard over the actual request. History is normally
+     * bounded by ContextManager; this also accounts for system/memory text and
+     * current input before any provider receives the request.
+     */
+    private List<ChatMessage> requestWithinWindow(ChatModel activeModel, List<ChatMessage> messages,
+                                                  List<ToolDefinition> definitions, String modelId) {
+        int window = activeModel.contextWindow(modelId);
+        if (messages == null || messages.size() < 2) return messages;
+        int effectiveWindow = window > 0 ? window : 12_000;
+        ModelTokenizer tokenizer = activeModel.tokenizer(modelId);
+        int budget = Math.max(512, (int) Math.floor(effectiveWindow * 0.75));
+        int toolEstimate = 0;
+        if (definitions != null) {
+            try {
+                String serializedTools = new ObjectMapper().writeValueAsString(definitions);
+                // Tool schemas often contain non-ASCII text or dense punctuation,
+                // for which a four-characters-per-token estimate is too low.
+                // UTF-8 byte length is deliberately conservative for byte-based
+                // tokenizers; provider-specific framing still needs headroom.
+                toolEstimate = Math.max(tokenizer.count(ChatMessage.user(serializedTools)),
+                        serializedTools.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+            } catch (Exception exception) {
+                throw new IllegalArgumentException("unable to estimate tool definition context size", exception);
+            }
+        }
+        List<ChatMessage> result = new ArrayList<ChatMessage>(messages);
+        ChatMessage currentInput = result.get(result.size() - 1);
+        if (currentInput.role() == ChatMessage.Role.USER && tokenizer.count(currentInput) > budget) {
+            throw new IllegalArgumentException("current user input exceeds the available model context window");
+        }
+        int total = toolEstimate + tokenizer.count(result);
+        while (total > budget && result.size() > 2) {
+            int remove = result.get(0).role() == ChatMessage.Role.SYSTEM ? 1 : 0;
+            if (remove >= result.size() - 1) break;
+            total -= tokenizer.count(result.get(remove));
+            result.remove(remove);
+        }
+        if (total > budget) {
+            throw new IllegalArgumentException(
+                    "system context, current input and tool definitions exceed the available model window");
+        }
+        return ChatMessage.normalizeForModel(result);
     }
 
     private ToolCall rewriteToolCall(String runId, ToolCall call) throws Exception {
@@ -1123,9 +1194,17 @@ public final class AgentLoop implements AutoCloseable {
                                          RunOptions options, String runId) throws Exception {
         String conversationId = options != null && "conversation".equals(options.memoryNamespace())
                 ? options.memorySubjectKey() : null;
+        String workspaceId = null;
+        if (runManager() != null && runId != null) {
+            var run = runManager().find(runId);
+            workspaceId = run == null ? null : run.workspaceId();
+        }
+        if (workspaceId == null && conversationId != null && contextManager() != null) {
+            workspaceId = contextManager().workspaceId(conversationId);
+        }
         ToolExecutionContext.set(new ToolExecutionContext.Context(runId, conversationId,
                 options == null ? null : options.agentId(),
-                options == null ? null : options.mode().value()));
+                options == null ? null : options.mode().value(), workspaceId));
         try {
             return toolRegistry().executeApproved(name, arguments, allowedToolNames);
         } finally {
@@ -1215,8 +1294,17 @@ public final class AgentLoop implements AutoCloseable {
 
     private String systemPrompt(RunOptions options, String query, AgentRunContext context) throws Exception {
         SkillRegistry skillRegistry = skillRegistry();
+        String skillWorkspace = context == null ? null : context.workspaceId();
+        if (skillWorkspace == null && context != null && context.conversationId() != null && contextManager() != null)
+            skillWorkspace = contextManager().workspaceId(context.conversationId());
+        if (skillWorkspace == null) skillWorkspace = fixedWorkspace.get();
+        var workspaceRegistry = optional(AsterServices.WORKSPACES);
+        if (skillWorkspace != null) {
+            if (workspaceRegistry == null) skillWorkspace = null;
+            else workspaceRegistry.requireAccessible(skillWorkspace);
+        }
         String base = skillRegistry == null ? "You are a helpful assistant. Use available tools when they are useful, then give a concise final answer. The final answer must directly satisfy the user's original request; never substitute a status report about completed tasks unless that is exactly what was asked."
-                : skillRegistry.systemPrompt(options.skillIds());
+                : skillRegistry.systemPrompt(options.skillIds(), skillWorkspace);
         String modeInstruction = switch (options.mode()) {
             case CHAT -> "Stay conversational and use tools only when they help answer the request. After tool calls, state the requested information directly in your final answer. If the user asked a question, answer the question; if a task was requested, report both completion and the requested result when applicable.";
             case PLANNING -> "You are in Plan Mode. Inspect the project with available read-only tools when evidence is needed. Do not modify files, execute commands, call external side-effecting tools, or delegate work. Produce an implementation plan with findings, affected files, dependencies, risks, and verification steps. Clearly separate observed facts from assumptions.";
@@ -1240,8 +1328,58 @@ public final class AgentLoop implements AutoCloseable {
         }
         MemoryManager memoryManager = memoryManager();
         if (memoryManager != null && options.memoryNamespace() != null && options.memorySubjectKey() != null) {
-            String memoryContext = memoryManager.context(options.memoryNamespace(), options.memorySubjectKey(), query, 5);
+            boolean workspaceScoped = "conversation".equals(options.memoryNamespace())
+                    && context != null && context.conversationId() != null
+                    && contextManager() != null
+                    && contextManager().workspaceId(context.conversationId()) != null;
+            String memoryContext = workspaceScoped ? ""
+                    : memoryManager.context(options.memoryNamespace(), options.memorySubjectKey(), query, 5);
+            if ("conversation".equals(options.memoryNamespace()) && contextManager() != null
+                    && context != null && context.conversationId() != null) {
+                String workspaceId = contextManager().workspaceId(context.conversationId());
+                if (workspaceId != null && !workspaceId.equals(options.memorySubjectKey())) {
+                    String workspaceMemory = memoryManager.context("conversation", workspaceId, query, 5);
+                    if (!workspaceMemory.isBlank()) {
+                        memoryContext = memoryContext.isBlank() ? workspaceMemory
+                                : memoryContext + "\n" + workspaceMemory;
+                    }
+                }
+            }
             if (!memoryContext.isBlank()) result += "\n\n" + memoryContext;
+        }
+        WorkspaceMemoryDocument workspaceMemory = workspaceMemoryDocument();
+        if (workspaceMemory != null) {
+            String memoryWorkspaceId = context == null || context.conversationId() == null
+                    || contextManager() == null ? null : contextManager().workspaceId(context.conversationId());
+            if (memoryWorkspaceId == null) memoryWorkspaceId = fixedWorkspace.get();
+            if (memoryWorkspaceId == null && context != null) memoryWorkspaceId = context.workspaceId();
+            if (memoryManager != null) memoryManager.recoverWorkspace(memoryWorkspaceId);
+            String workspaceContext = workspaceMemory.context(memoryWorkspaceId, query);
+            ModelTokenizer memoryTokenizer = model().tokenizer(options.modelId());
+            int memoryBudget = 800;
+            if (!workspaceContext.isBlank()) {
+                String prefix = "\n\nWorkspace memory (MEMORY.md):\n";
+                String bounded = workspaceContext;
+                while (memoryTokenizer.count(ChatMessage.system(prefix + bounded)) > memoryBudget
+                        && bounded.length() > 1) {
+                    bounded = bounded.substring(0, bounded.length() / 2);
+                }
+                result += prefix + bounded;
+            }
+        }
+        UserMemoryDocument userMemory = userMemoryDocument();
+        if (userMemory != null) {
+            String userContext = userMemory.context(query);
+            ModelTokenizer tokenizer = model().tokenizer(options.modelId());
+            if (!userContext.isBlank()) {
+                String prefix = "\n\nUser memory (MEMORY.md):\n";
+                String bounded = userContext;
+                while (tokenizer.count(ChatMessage.system(prefix + bounded)) > 800
+                        && bounded.length() > 1) {
+                    bounded = bounded.substring(0, bounded.length() / 2);
+                }
+                result += prefix + bounded;
+            }
         }
         ContextManager contextManager = contextManager();
         if (contextManager != null) {
@@ -1271,8 +1409,15 @@ public final class AgentLoop implements AutoCloseable {
                 throw new AgentBudgetExceededException("maximum sub-agent depth exceeded: " + options.maxDepth());
             }
         }
+        String workspaceId = contextManager() == null ? null
+                : contextManager().workspaceId(actual.conversationId());
+        if (workspaceId == null && actual.workspaceId() != null) workspaceId = actual.workspaceId();
+        if (workspaceId == null) workspaceId = fixedWorkspace.get();
+        if (workspaceId != null) fixedWorkspace.set(workspaceId);
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
         String newRunId = runManager.start(new RunSpec(actual.parentRunId(), actual.kind(), actual.conversationId(), actual.planId(),
-                actual.stepId(), actual.agentId() == null ? options.agentId() : actual.agentId(), options.modelId()), actual.requestedRunId());
+                actual.stepId(), actual.agentId() == null ? options.agentId() : actual.agentId(), options.modelId(),
+                workspaceId, principal == null ? null : principal.userId()), actual.requestedRunId());
         if (newRunId != null) { runStates.put(newRunId, AgentState.IDLE); if (metrics != null) metrics.recordRunStarted(); }
         return newRunId;
     }
@@ -1381,6 +1526,13 @@ public final class AgentLoop implements AutoCloseable {
         root.put("prompt", prompt);
         root.set("options", writeOptions(options));
         root.set("history", writeMessages(history == null ? List.of() : history));
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+        if (principal != null) {
+            root.put("principalUserId", principal.userId());
+            root.put("principalTenantId", principal.tenantId());
+            ArrayNode roles = root.putArray("principalRoles");
+            principal.roles().forEach(roles::add);
+        }
         continuations.save(runId, objectMapper.writeValueAsString(root));
     }
 
@@ -1388,8 +1540,13 @@ public final class AgentLoop implements AutoCloseable {
         if (payload == null || payload.isBlank()) return null;
         JsonNode root = objectMapper.readTree(payload);
         if (root == null || !"async_request".equals(root.path("kind").asString(null))) return null;
+        String principalUser = root.path("principalUserId").asString(null);
+        io.github.git13166956007.aster.security.Principal principal = principalUser == null
+                ? null : new io.github.git13166956007.aster.security.Principal(principalUser,
+                root.path("principalTenantId").asString(io.github.git13166956007.aster.security.TenantContext.get()),
+                readSet(root.path("principalRoles")));
         return new AsyncRequest(root.path("prompt").asString(null), readMessages(root.path("history")),
-                readOptions(root.path("options")));
+                readOptions(root.path("options")), principal);
     }
 
     private PendingExecution restoreContinuation(String runId) throws Exception {
@@ -1566,7 +1723,8 @@ public final class AgentLoop implements AutoCloseable {
         values.forEach(array::add);
     }
 
-    record AsyncRequest(String prompt, List<ChatMessage> history, AgentLoop.RunOptions options) {
+    record AsyncRequest(String prompt, List<ChatMessage> history, AgentLoop.RunOptions options,
+                        io.github.git13166956007.aster.security.Principal principal) {
     }
 
     private static java.util.Set<String> readSet(JsonNode array) {

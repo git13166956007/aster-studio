@@ -29,7 +29,8 @@ public final class InMemoryPlanStore implements PlanStore {
     @Override
     public synchronized void savePlan(PlanData plan) {
         PlanData stored = plan.tenantId() == null
-                ? new PlanData(plan.id(), TenantContext.get(), plan.title(), plan.goal(), plan.agentId(), plan.modelId(),
+                ? new PlanData(plan.id(), TenantContext.get(), plan.ownerUserId(), plan.workspaceId(),
+                        plan.title(), plan.goal(), plan.agentId(), plan.modelId(),
                         plan.approvalRequired(), plan.maxConcurrency(), plan.status(), plan.createdAt(), plan.updatedAt())
                 : plan;
         plans.put(stored.id(), stored);

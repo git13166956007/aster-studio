@@ -19,10 +19,12 @@ import tools.jackson.databind.node.ObjectNode;
 public final class SearchToolProvider {
     private final WorkspaceRegistry workspaces;
     private final ObjectMapper objectMapper;
+    private final WorkspaceToolProvider files;
 
     public SearchToolProvider(WorkspaceRegistry workspaces, ObjectMapper objectMapper) {
         this.workspaces = workspaces;
         this.objectMapper = objectMapper;
+        this.files = new WorkspaceToolProvider(workspaces, objectMapper);
     }
 
     public void register(ToolRegistry registry) {
@@ -89,7 +91,7 @@ public final class SearchToolProvider {
     }
 
     private String searchFiles(String glob, int maxResults) {
-        WorkspaceProfile active = workspaces.active();
+        WorkspaceProfile active = workspaces.current();
         if (active == null) return "error: no active workspace";
         Path root = Path.of(active.directory()).toAbsolutePath().normalize();
         if (!Files.isDirectory(root)) return "error: workspace directory does not exist";
@@ -99,24 +101,28 @@ public final class SearchToolProvider {
             String regex = globToRegex(glob);
             Pattern pattern = Pattern.compile(regex);
             List<String> matches = new ArrayList<>();
-            try (Stream<Path> stream = Files.walk(root).filter(Files::isRegularFile)) {
-                stream.forEach(file -> {
-                    if (matches.size() >= maxResults) return;
-                    String relative = root.relativize(file).toString();
-                    if (pattern.matcher(relative).matches()) {
-                        matches.add(relative);
-                    }
-                });
+            List<String> entries = safeEntries();
+            int skipped = 0;
+            for (String relative : entries) {
+                if (matches.size() >= maxResults) break;
+                if (!pattern.matcher(relative).matches()) continue;
+                try (var ignored = files.openWorkspaceChannel(active, root.resolve(relative),
+                        java.util.Set.of(java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+                    matches.add(relative);
+                } catch (Exception ignored) { skipped++; }
             }
-            if (matches.isEmpty()) return "No files matched pattern: " + glob;
-            return String.join("\n", matches);
+            String notice = entries.size() >= 1000 ? "\n[partial search: workspace listing reached 1000 entries]" : "";
+            if (matches.size() >= maxResults) notice += "\n[partial search: result limit reached]";
+            if (skipped > 0) notice += "\n[partial search: " + skipped + " entries could not be opened as files]";
+            if (matches.isEmpty()) return "No files matched pattern: " + glob + notice;
+            return String.join("\n", matches) + notice;
         } catch (Exception e) {
             return "error searching files: " + e.getMessage();
         }
     }
 
     private String searchContent(String query, String filePattern, int maxResults, int contextLines, boolean regex) {
-        WorkspaceProfile active = workspaces.active();
+        WorkspaceProfile active = workspaces.current();
         if (active == null) return "error: no active workspace";
         Path root = Path.of(active.directory()).toAbsolutePath().normalize();
         if (!Files.isDirectory(root)) return "error: workspace directory does not exist";
@@ -133,44 +139,57 @@ public final class SearchToolProvider {
                     ? Pattern.compile(globToRegex(filePattern)) : null;
 
             List<String> results = new ArrayList<>();
-            try (Stream<Path> stream = Files.walk(root).filter(Files::isRegularFile)) {
-                stream.forEach(file -> {
-                    if (results.size() >= maxResults) return;
+            List<String> entries = safeEntries();
+            int skipped = 0;
+            for (String relative : entries) {
+                    if (results.size() >= maxResults) break;
                     if (fileGlob != null) {
-                        String relative = root.relativize(file).toString();
-                        if (!fileGlob.matcher(relative).matches()) return;
+                        if (!fileGlob.matcher(relative).matches()) continue;
                     }
                     try {
-                        if (Files.size(file) > active.maxReadBytes()) return;
-                        List<String> lines = Files.readAllLines(file);
+                        String content = files.readFile(objectMapper.createObjectNode().put("path", relative));
+                        List<String> lines = content.lines().toList();
                         for (int i = 0; i < lines.size() && results.size() < maxResults; i++) {
                             if (textPattern.matcher(lines.get(i)).find()) {
                                 StringBuilder sb = new StringBuilder();
-                                sb.append(root.relativize(file)).append(':').append(i + 1);
+                                sb.append(relative).append(':').append(i + 1);
                                 if (contextLines > 0) {
                                     int start = Math.max(0, i - contextLines);
                                     int end = Math.min(lines.size(), i + contextLines + 1);
                                     sb.append(":\n");
                                     for (int j = start; j < end; j++) {
                                         sb.append(String.format("  %4d %s %s\n",
-                                                j + 1, j == i ? ">" : " ", lines.get(j)));
+                                                j + 1, j == i ? ">" : " ", boundedLine(lines.get(j))));
                                     }
                                 } else {
-                                    sb.append(": ").append(lines.get(i).trim());
+                                    sb.append(": ").append(boundedLine(lines.get(i).trim()));
                                 }
                                 results.add(sb.toString().stripTrailing());
                             }
                         }
-                    } catch (Exception ignored) {
-                        // Skip unreadable files
-                    }
-                });
+                    } catch (Exception ignored) { skipped++; }
             }
-            if (results.isEmpty()) return "No matches found for: " + query;
-            return String.join("\n", results);
+            String notice = entries.size() >= 1000 ? "\n[partial search: workspace listing reached 1000 entries]" : "";
+            if (results.size() >= maxResults) notice += "\n[partial search: result limit reached]";
+            if (skipped > 0) notice += "\n[partial search: " + skipped + " entries could not be read as files]";
+            if (results.isEmpty()) return "No matches found for: " + query + notice;
+            return String.join("\n", results) + notice;
         } catch (Exception e) {
             return "error searching content: " + e.getMessage();
         }
+    }
+
+    private List<String> safeEntries() throws Exception {
+        var request = objectMapper.createObjectNode().put("path", ".").put("recursive", true)
+                .put("maxEntries", 1000);
+        var array = objectMapper.readTree(files.listFiles(request));
+        List<String> result = new ArrayList<>();
+        for (var entry : array) result.add(entry.asText());
+        return result;
+    }
+
+    private static String boundedLine(String line) {
+        return line.length() <= 400 ? line : line.substring(0, 400) + "…";
     }
 
     private static String globToRegex(String glob) {

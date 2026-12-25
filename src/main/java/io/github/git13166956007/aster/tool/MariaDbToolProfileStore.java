@@ -23,6 +23,8 @@ public final class MariaDbToolProfileStore implements ToolProfileStore {
         this.password = password;
         this.objectMapper = objectMapper;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_tool_definition");
     }
 
     private static String tenantId() {

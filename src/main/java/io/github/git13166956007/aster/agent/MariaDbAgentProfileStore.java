@@ -22,6 +22,8 @@ public final class MariaDbAgentProfileStore implements AgentProfileStore {
         this.username = username;
         this.password = password;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_agent_profile");
     }
 
     @Override

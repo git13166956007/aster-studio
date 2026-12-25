@@ -93,8 +93,11 @@ public final class DistributedRunStore extends MariaDbRunStore {
      * Only the current lease holder may transition the run.
      */
     public boolean compareAndSetStatus(RunData expected, RunData next, String leaseToken) throws SQLException {
-        try (Connection connection = connection();
-             PreparedStatement statement = connection.prepareStatement(
+        try (Connection connection = connection()) {
+            connection.setAutoCommit(false);
+            try {
+            lockRunConversation(connection, next);
+            try (PreparedStatement statement = connection.prepareStatement(
                      "UPDATE aster_run SET status=?, completed_at=?, error_text=?, output_text=? "
                              + "WHERE id=? AND tenant_id=? AND status=? AND lease_token=? AND owner_id=?")) {
             statement.setString(1, next.status().value());
@@ -106,7 +109,14 @@ public final class DistributedRunStore extends MariaDbRunStore {
             statement.setString(7, expected.status().value());
             statement.setString(8, leaseToken);
             statement.setString(9, ownerId);
-            return statement.executeUpdate() == 1;
+            boolean updated = statement.executeUpdate() == 1;
+            connection.commit();
+            return updated;
+            }
+            } catch (SQLException | RuntimeException exception) {
+                connection.rollback();
+                throw exception;
+            }
         }
     }
 
@@ -118,7 +128,7 @@ public final class DistributedRunStore extends MariaDbRunStore {
         try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT id, tenant_id, parent_run_id, kind, status, conversation_id, plan_id, step_id, "
-                             + "agent_id, model_id, started_at, completed_at, error_text, output_text "
+                             + "agent_id, model_id, workspace_id, user_id, started_at, completed_at, error_text, output_text "
                              + "FROM aster_run WHERE status=? AND tenant_id=? "
                              + "AND (owner_id IS NULL OR lease_expires_at < ?) "
                              + "ORDER BY started_at")) {
@@ -131,7 +141,8 @@ public final class DistributedRunStore extends MariaDbRunStore {
                             rows.getString("parent_run_id"), RunKind.parse(rows.getString("kind")),
                             RunStatus.parse(rows.getString("status")), rows.getString("conversation_id"),
                             rows.getString("plan_id"), rows.getString("step_id"),
-                            rows.getString("agent_id"), rows.getString("model_id"),
+                            rows.getString("agent_id"), rows.getString("model_id"), rows.getString("workspace_id"),
+                            rows.getString("user_id"),
                             instant(rows.getTimestamp("started_at")),
                             nullableInstant(rows.getTimestamp("completed_at")),
                             rows.getString("error_text"), rows.getString("output_text")));

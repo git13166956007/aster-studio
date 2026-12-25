@@ -14,7 +14,11 @@ public final class HostWorkspaceSandbox implements WorkspaceSandbox {
     }
 
     @Override
-    public Process start(List<String> commandLine, Path workingDirectory) throws IOException {
+    public Process start(List<String> commandLine, Path workspaceRoot, Path workingDirectory,
+                         String networkName) throws IOException {
+        if (networkName != null && !networkName.isBlank()) {
+            throw new IllegalArgumentException("host sandbox does not support workspace network policy");
+        }
         return new ProcessBuilder(commandLine).directory(workingDirectory.toFile()).redirectErrorStream(true).start();
     }
 }

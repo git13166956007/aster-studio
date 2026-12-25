@@ -87,6 +87,7 @@ public final class AttachmentService {
     }
 
     public ChatAttachment describe(String id) throws IOException { return metadata(id).attachment(); }
+    public String conversationId(String id) throws IOException { return metadata(id).conversationId(); }
     public byte[] read(String id) throws IOException { metadata(id); return Files.readAllBytes(path(id, ".bin")); }
     public String dataUrl(ChatAttachment attachment) throws IOException {
         StoredAttachment stored = metadata(attachment.fileId());

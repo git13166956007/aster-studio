@@ -5,6 +5,7 @@ import io.github.git13166956007.aster.tool.ToolExecutionContext;
 import io.github.git13166956007.aster.tool.ToolRegistry;
 import io.github.git13166956007.aster.workspace.WorkspaceProfile;
 import io.github.git13166956007.aster.workspace.WorkspaceRegistry;
+import io.github.git13166956007.aster.context.ContextManager;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -19,11 +20,18 @@ public final class ArtifactToolProvider {
     private final WorkspaceRegistry workspaces;
     private final AttachmentService attachments;
     private final ObjectMapper mapper;
+    private final ContextManager contexts;
 
     public ArtifactToolProvider(WorkspaceRegistry workspaces, AttachmentService attachments, ObjectMapper mapper) {
+        this(workspaces, attachments, mapper, null);
+    }
+
+    public ArtifactToolProvider(WorkspaceRegistry workspaces, AttachmentService attachments, ObjectMapper mapper,
+                                ContextManager contexts) {
         this.workspaces = workspaces;
         this.attachments = attachments;
         this.mapper = mapper;
+        this.contexts = contexts;
     }
 
     public void register(ToolRegistry registry) {
@@ -41,9 +49,10 @@ public final class ArtifactToolProvider {
             throw new IllegalArgumentException("发布产物需要当前聊天会话");
         String value = args.path("path").asText("");
         if (value.isBlank()) throw new IllegalArgumentException("缺少文件路径");
-        WorkspaceProfile profile = workspaces.list().stream().filter(WorkspaceProfile::enabled)
-                .filter(WorkspaceProfile::active).findFirst()
-                .orElseThrow(() -> new IllegalStateException("没有可用的工作区"));
+        WorkspaceProfile profile;
+        String workspaceId = contexts == null ? null : contexts.workspaceId(context.conversationId());
+        if (workspaceId != null) profile = workspaces.requireAccessible(workspaceId);
+        else profile = workspaces.active();
         Path root = Path.of(profile.directory()).toRealPath();
         Path supplied = Path.of(value);
         Path path = (supplied.isAbsolute() ? supplied : root.resolve(supplied)).toRealPath();

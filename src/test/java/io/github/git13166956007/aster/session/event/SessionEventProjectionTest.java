@@ -17,6 +17,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public final class SessionEventProjectionTest {
     @Test
+    void identicalEventIdsAreIndependentAcrossTenants() throws Exception {
+        var log = new InMemorySessionEventLog();
+        var payload = new ObjectMapper().createObjectNode().put("content", "same");
+        try {
+            io.github.git13166956007.aster.security.TenantContext.set("tenant-a");
+            log.append("same-session", "same-event", SessionEventTypes.USER_MESSAGE, payload);
+            io.github.git13166956007.aster.security.TenantContext.set("tenant-b");
+            log.append("same-session", "same-event", SessionEventTypes.USER_MESSAGE, payload);
+            assertEquals(1, log.read("same-session").size());
+        } finally { io.github.git13166956007.aster.security.TenantContext.clear(); }
+    }
+    @Test
     void projectsMessagesFromAppendOnlyEvents() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         InMemorySessionEventLog log = new InMemorySessionEventLog();

@@ -63,9 +63,20 @@ aster:
   agent:
     max-turns: ${ASTER_AGENT_MAX_TURNS:8}
   memory:
+    user-root: ${ASTER_USER_MEMORY_ROOT:${user.home}/.aster/users}
     auto-extract:
       enabled: ${ASTER_MEMORY_AUTO_EXTRACT_ENABLED:false}
       max-records: ${ASTER_MEMORY_AUTO_EXTRACT_MAX_RECORDS:3}
+    workspace-tools:
+      enabled: ${ASTER_MEMORY_WORKSPACE_TOOLS_ENABLED:true}
+  retention:
+    enabled: ${ASTER_RETENTION_ENABLED:false}
+    tenants: ${ASTER_RETENTION_TENANTS:default}
+    conversation-hours: ${ASTER_RETENTION_CONVERSATION_HOURS:720}
+    run-hours: ${ASTER_RETENTION_RUN_HOURS:168}
+    memory-hours: ${ASTER_RETENTION_MEMORY_HOURS:4320}
+    file-hours: ${ASTER_RETENTION_FILE_HOURS:168}
+    workspace-memory-min-confidence: ${ASTER_RETENTION_WORKSPACE_MEMORY_MIN_CONFIDENCE:0.7}
   tools:
     workspace:
       enabled: ${ASTER_WORKSPACE_TOOLS_ENABLED:false}
@@ -79,13 +90,19 @@ aster:
       max-timeout-seconds: ${ASTER_WORKSPACE_PROCESS_MAX_TIMEOUT_SECONDS:120}
       max-output-bytes: ${ASTER_WORKSPACE_PROCESS_MAX_OUTPUT_BYTES:1000000}
       sandbox:
-        enabled: ${ASTER_WORKSPACE_PROCESS_SANDBOX_ENABLED:false}
-        image: ${ASTER_WORKSPACE_PROCESS_SANDBOX_IMAGE:debian:stable-slim}
+        mode: ${ASTER_WORKSPACE_PROCESS_SANDBOX_MODE:docker}
+        allow-host-execution: ${ASTER_WORKSPACE_PROCESS_SANDBOX_ALLOW_HOST_EXECUTION:false}
+        image: ${ASTER_WORKSPACE_PROCESS_SANDBOX_IMAGE:debian@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db}
         memory: ${ASTER_WORKSPACE_PROCESS_SANDBOX_MEMORY:256m}
         cpus: ${ASTER_WORKSPACE_PROCESS_SANDBOX_CPUS:0.5}
         read-only-workspace: ${ASTER_WORKSPACE_PROCESS_SANDBOX_READ_ONLY_WORKSPACE:false}
+        pids-limit: ${ASTER_WORKSPACE_PROCESS_SANDBOX_PIDS_LIMIT:128}
+        temp-storage-mb: ${ASTER_WORKSPACE_PROCESS_SANDBOX_TEMP_STORAGE_MB:64}
     shell:
       enabled: ${ASTER_SHELL_TOOL_ENABLED:true}
+  workspace:
+    root: ${ASTER_WORKSPACE_ROOT:${user.home}/.aster/workspaces}
+    max-total-bytes: ${ASTER_WORKSPACE_MAX_TOTAL_BYTES:1073741824}
   skills:
     directory: ${ASTER_SKILLS_DIR:skills}
   plugins:

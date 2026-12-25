@@ -43,6 +43,16 @@ import io.github.git13166956007.aster.memory.InMemoryMemoryStore;
 import io.github.git13166956007.aster.memory.MariaDbMemoryStore;
 import io.github.git13166956007.aster.memory.MemoryManager;
 import io.github.git13166956007.aster.memory.MemoryStore;
+import io.github.git13166956007.aster.memory.WorkspaceMemoryDocument;
+import io.github.git13166956007.aster.memory.WorkspaceMemoryToolProvider;
+import io.github.git13166956007.aster.memory.WorkspaceMemorySearchTool;
+import io.github.git13166956007.aster.memory.WorkspaceMemoryAudit;
+import io.github.git13166956007.aster.memory.UserMemoryDocument;
+import io.github.git13166956007.aster.memory.MemorySyncOutbox;
+import io.github.git13166956007.aster.maintenance.RetentionService;
+import io.github.git13166956007.aster.maintenance.WorkspaceUsageService;
+import io.github.git13166956007.aster.maintenance.WorkspaceQuotaGuard;
+import io.github.git13166956007.aster.maintenance.FileRetentionService;
 import io.github.git13166956007.aster.run.InMemoryRunStore;
 import io.github.git13166956007.aster.run.MariaDbRunStore;
 import io.github.git13166956007.aster.run.RunManager;
@@ -82,6 +92,8 @@ import io.github.git13166956007.aster.core.scope.Scope;
 import io.github.git13166956007.aster.event.MariaDbEventJournal;
 import io.github.git13166956007.aster.tool.WorkspaceToolProvider;
 import io.github.git13166956007.aster.tool.WorkspaceProcessToolProvider;
+import io.github.git13166956007.aster.tool.WorkspaceSandbox;
+import io.github.git13166956007.aster.tool.ContextSourceToolProvider;
 import io.github.git13166956007.aster.tool.SearchToolProvider;
 import io.github.git13166956007.aster.tool.GitToolProvider;
 import io.github.git13166956007.aster.tool.HttpFetchToolProvider;
@@ -130,6 +142,8 @@ public class AsterRuntimeConfiguration {
                                 McpServerRegistry mcpServerRegistry, SkillRegistry skillRegistry,
                                 AgentProfileRegistry agentProfileRegistry,
                                 SubAgentProfileRegistry subAgentProfileRegistry, MemoryManager memoryManager,
+                                WorkspaceMemoryDocument workspaceMemoryDocument,
+                                UserMemoryDocument userMemoryDocument,
                                 ContextManager contextManager, RunManager runManager, WorkspaceRegistry workspaces,
                                 ConversationStore conversationStore, AgentLoop agentLoop, ChatModel chatModel,
                                 AgentContinuationStore continuations, Scope runtimeScope, Environment environment) {
@@ -164,6 +178,10 @@ public class AsterRuntimeConfiguration {
                     "core.sub-agents", AsterServices.SUB_AGENTS, subAgentProfileRegistry, "core.agents"));
             runtime.install(new io.github.git13166956007.aster.plugin.RuntimeServicePlugin<>(
                     "core.memories", AsterServices.MEMORIES, memoryManager));
+            runtime.install(new io.github.git13166956007.aster.plugin.RuntimeServicePlugin<>(
+                    "core.workspace-memory", AsterServices.WORKSPACE_MEMORY, workspaceMemoryDocument));
+            runtime.install(new io.github.git13166956007.aster.plugin.RuntimeServicePlugin<>(
+                    "core.user-memory", AsterServices.USER_MEMORY, userMemoryDocument));
             runtime.install(new io.github.git13166956007.aster.plugin.RuntimeServicePlugin<>(
                     "core.context", AsterServices.CONTEXT, contextManager, "core.conversations"));
             runtime.install(new io.github.git13166956007.aster.plugin.RuntimeServicePlugin<>(
@@ -214,9 +232,10 @@ public class AsterRuntimeConfiguration {
     @Bean
     public WorkspaceToolProvider workspaceToolProvider(ToolRegistry tools, ObjectMapper objectMapper,
                                                        WorkspaceRegistry workspaces,
+                                                       WorkspaceQuotaGuard quota,
                                                        Environment environment) {
         boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.tools.workspace.enabled", "false"));
-        WorkspaceToolProvider provider = new WorkspaceToolProvider(workspaces, objectMapper);
+        WorkspaceToolProvider provider = new WorkspaceToolProvider(workspaces, objectMapper, quota);
         if (enabled) provider.register(tools);
         return provider;
     }
@@ -224,19 +243,58 @@ public class AsterRuntimeConfiguration {
     @Bean(destroyMethod = "close")
     public WorkspaceProcessToolProvider workspaceProcessToolProvider(ToolRegistry tools, ObjectMapper objectMapper,
                                                                       WorkspaceRegistry workspaces,
+                                                                      WorkspaceSandbox sandbox,
+                                                                      WorkspaceQuotaGuard quota,
                                                                       Environment environment) {
         boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.tools.process.enabled", "false"));
-        boolean sandboxEnabled = Boolean.parseBoolean(environment.getProperty("aster.tools.process.sandbox.enabled", "false"));
-        WorkspaceSandbox sandbox = sandboxEnabled ? new DockerWorkspaceSandbox(
-                environment.getProperty("aster.tools.process.sandbox.image", "debian:stable-slim"),
+        WorkspaceProcessToolProvider provider = new WorkspaceProcessToolProvider(
+                workspaces, objectMapper, sandbox, quota);
+        if (enabled) provider.register(tools);
+        return provider;
+    }
+
+    @Bean
+    public WorkspaceSandbox workspaceSandbox(Environment environment) {
+        String mode = environment.getProperty("aster.tools.process.sandbox.mode", "docker")
+                .trim().toLowerCase(java.util.Locale.ROOT);
+        boolean enforceAuthentication = Boolean.parseBoolean(environment.getProperty(
+                "aster.security.enforce-authentication", "false"));
+        if ("docker".equals(mode)) {
+            String image = environment.getProperty("aster.tools.process.sandbox.image",
+                    "debian@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db");
+            if (!image.contains("@sha256:") && !image.matches(".*:[0-9][0-9A-Za-z._-]*$")) {
+                throw new IllegalStateException("sandbox image must be pinned; use an immutable tag or digest instead of "
+                        + image);
+            }
+            try {
+                Process inspect = new ProcessBuilder("docker", "image", "inspect", image)
+                        .redirectErrorStream(true).start();
+                if (!inspect.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
+                        || inspect.exitValue() != 0) {
+                    throw new IllegalStateException("configured workspace sandbox image is unavailable: " + image);
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("sandbox image verification interrupted", exception);
+            } catch (java.io.IOException exception) {
+                throw new IllegalStateException("workspace sandbox image verification failed", exception);
+            }
+            return new DockerWorkspaceSandbox(
+                image,
                 environment.getProperty("aster.tools.process.sandbox.memory", "256m"),
                 Double.parseDouble(environment.getProperty("aster.tools.process.sandbox.cpus", "0.5")),
                 Boolean.parseBoolean(
-                        environment.getProperty("aster.tools.process.sandbox.read-only-workspace", "false")))
-                : new HostWorkspaceSandbox();
-        WorkspaceProcessToolProvider provider = new WorkspaceProcessToolProvider(workspaces, objectMapper, sandbox);
-        if (enabled) provider.register(tools);
-        return provider;
+                        environment.getProperty("aster.tools.process.sandbox.read-only-workspace", "false")),
+                Integer.parseInt(environment.getProperty("aster.tools.process.sandbox.pids-limit", "128")),
+                Integer.parseInt(environment.getProperty(
+                        "aster.tools.process.sandbox.temp-storage-mb", "64")));
+        }
+        boolean allowHost = Boolean.parseBoolean(environment.getProperty(
+                "aster.tools.process.sandbox.allow-host-execution", "false"));
+        if ("host".equals(mode) && allowHost && !enforceAuthentication) return new HostWorkspaceSandbox();
+        throw new IllegalStateException("a workspace sandbox is required; use Docker or explicitly enable "
+                + "the development-only host sandbox with aster.tools.process.sandbox.allow-host-execution=true "
+                + "and disable authenticated deployment");
     }
 
     @Bean
@@ -250,9 +308,10 @@ public class AsterRuntimeConfiguration {
 
     @Bean
     public GitToolProvider gitToolProvider(ToolRegistry tools, ObjectMapper objectMapper,
-                                            WorkspaceRegistry workspaces, Environment environment) {
+                                            WorkspaceRegistry workspaces, WorkspaceSandbox sandbox,
+                                            Environment environment) {
         boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.tools.git.enabled", "false"));
-        GitToolProvider provider = new GitToolProvider(workspaces, objectMapper);
+        GitToolProvider provider = new GitToolProvider(workspaces, objectMapper, sandbox);
         if (enabled) provider.register(tools);
         return provider;
     }
@@ -269,9 +328,10 @@ public class AsterRuntimeConfiguration {
 
     @Bean
     public PatchToolProvider patchToolProvider(ToolRegistry tools, ObjectMapper objectMapper,
-                                                WorkspaceRegistry workspaces, Environment environment) {
+                                                WorkspaceRegistry workspaces, WorkspaceQuotaGuard quota,
+                                                Environment environment) {
         boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.tools.patch.enabled", "false"));
-        PatchToolProvider provider = new PatchToolProvider(workspaces, objectMapper);
+        PatchToolProvider provider = new PatchToolProvider(workspaces, objectMapper, quota);
         if (enabled) provider.register(tools);
         return provider;
     }
@@ -305,18 +365,21 @@ public class AsterRuntimeConfiguration {
 
     @Bean(destroyMethod = "close")
     public ShellToolProvider shellToolProvider(ToolRegistry tools, ObjectMapper mapper,
-                                                WorkspaceRegistry workspaces, Environment environment) {
+                                                WorkspaceRegistry workspaces, WorkspaceSandbox sandbox,
+                                                WorkspaceQuotaGuard quota,
+                                                Environment environment) {
         boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.tools.shell.enabled", "true"));
-        ShellToolProvider provider = new ShellToolProvider(workspaces, mapper);
+        ShellToolProvider provider = new ShellToolProvider(workspaces, mapper, sandbox, quota);
         if (enabled) provider.register(tools);
         return provider;
     }
 
     @Bean
     public LspToolProvider lspToolProvider(ToolRegistry tools, ObjectMapper mapper,
-                                            WorkspaceRegistry workspaces, Environment environment) {
+                                            WorkspaceRegistry workspaces, WorkspaceSandbox sandbox,
+                                            Environment environment) {
         boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.tools.lsp.enabled", "false"));
-        LspToolProvider provider = new LspToolProvider(workspaces, mapper);
+        LspToolProvider provider = new LspToolProvider(workspaces, mapper, sandbox);
         if (enabled) provider.register(tools);
         return provider;
     }
@@ -330,7 +393,9 @@ public class AsterRuntimeConfiguration {
     }
 
     @Bean
-    public WorkspaceRegistry workspaceRegistry(WorkspaceStore store, Environment environment) {
+    public WorkspaceRegistry workspaceRegistry(WorkspaceStore store,
+                                               io.github.git13166956007.aster.security.ApiKeyStore identities,
+                                               Environment environment) {
         Set<String> commands = Arrays.stream(environment.getProperty("aster.tools.process.allowed-commands", "").split(","))
                 .map(String::trim).filter(value -> !value.isEmpty()).collect(java.util.stream.Collectors.toSet());
         return new WorkspaceRegistry(store, environment.getProperty("aster.tools.workspace.directory", "."),
@@ -338,7 +403,10 @@ public class AsterRuntimeConfiguration {
                 Long.parseLong(environment.getProperty("aster.tools.workspace.max-write-bytes", "1000000")),
                 Boolean.parseBoolean(environment.getProperty("aster.tools.workspace.write-enabled", "false")),
                 Integer.parseInt(environment.getProperty("aster.tools.process.max-timeout-seconds", "120")),
-                Long.parseLong(environment.getProperty("aster.tools.process.max-output-bytes", "1000000")), commands);
+                Long.parseLong(environment.getProperty("aster.tools.process.max-output-bytes", "1000000")), commands,
+                environment.getProperty("aster.workspace.root",
+                        java.nio.file.Path.of(System.getProperty("user.home"), ".aster", "workspaces").toString()),
+                identities);
     }
 
     @Bean
@@ -461,8 +529,200 @@ public class AsterRuntimeConfiguration {
     }
 
     @Bean
-    public MemoryManager memoryManager(MemoryStore store, ObjectMapper objectMapper) {
-        return new MemoryManager(store, objectMapper);
+    public MemoryManager memoryManager(MemoryStore store, ObjectMapper objectMapper,
+                                       WorkspaceMemoryDocument workspaceMemory, WorkspaceRegistry workspaces,
+                                       ConversationStore conversations, MemorySyncOutbox outbox,
+                                       UserMemoryDocument userMemory) {
+        return new MemoryManager(store, objectMapper, workspaceMemory, workspaces, conversations, outbox, userMemory);
+    }
+
+    @Bean
+    public WorkspaceMemoryDocument workspaceMemoryDocument(WorkspaceRegistry workspaces) {
+        return new WorkspaceMemoryDocument(workspaces);
+    }
+
+    @Bean
+    public MemorySyncOutbox memorySyncOutbox(WorkspaceMemoryDocument documents, MemoryStore store) {
+        return new MemorySyncOutbox(documents, store);
+    }
+
+    @Bean
+    public UserMemoryDocument userMemoryDocument(ObjectMapper objectMapper, ToolRegistry tools,
+                                                 Environment environment) {
+        UserMemoryDocument document = new UserMemoryDocument(
+                java.nio.file.Path.of(environment.getProperty("aster.memory.user-root",
+                        java.nio.file.Path.of(System.getProperty("user.home"), ".aster", "users").toString())),
+                objectMapper);
+        document.registerTools(tools);
+        return document;
+    }
+
+    @Bean
+    public WorkspaceMemoryAudit workspaceMemoryAudit(io.github.git13166956007.aster.security.AuditLogger audit,
+                                                     WorkspaceRegistry workspaces) {
+        return new WorkspaceMemoryAudit(audit);
+    }
+
+    @Bean
+    public WorkspaceMemoryToolProvider workspaceMemoryToolProvider(ToolRegistry tools,
+                                                                  WorkspaceMemoryDocument memoryDocument,
+                                                                  ObjectMapper objectMapper,
+                                                                  Environment environment, MemoryManager memoryManager) {
+        WorkspaceMemoryToolProvider provider = new WorkspaceMemoryToolProvider(memoryDocument, objectMapper, memoryManager);
+        if (Boolean.parseBoolean(environment.getProperty("aster.memory.workspace-tools.enabled", "true"))) {
+            provider.register(tools);
+        }
+        return provider;
+    }
+
+    @Bean
+    public WorkspaceMemorySearchTool workspaceMemorySearchTool(ToolRegistry tools,
+                                                                WorkspaceMemoryDocument memoryDocument,
+                                                                ObjectMapper objectMapper, MemoryManager memoryManager) {
+        WorkspaceMemorySearchTool provider = new WorkspaceMemorySearchTool(memoryDocument, objectMapper, memoryManager);
+        provider.register(tools);
+        return provider;
+    }
+
+    @Bean
+    public ContextSourceToolProvider contextSourceToolProvider(ToolRegistry tools,
+                                                              ContextManager contexts,
+                                                              ObjectMapper objectMapper) {
+        ContextSourceToolProvider provider = new ContextSourceToolProvider(contexts, objectMapper);
+        provider.register(tools);
+        return provider;
+    }
+
+    @Bean
+    public RetentionService retentionService(Environment environment) {
+        return new RetentionService(environment.getProperty("aster.persistence.jdbc-url"),
+                environment.getProperty("aster.persistence.username"),
+                environment.getProperty("aster.persistence.password"));
+    }
+
+    @Bean
+    public WorkspaceUsageService workspaceUsageService(WorkspaceRegistry workspaces) {
+        return new WorkspaceUsageService(workspaces);
+    }
+
+    @Bean
+    public WorkspaceQuotaGuard workspaceQuotaGuard(WorkspaceRegistry workspaces,
+                                                   WorkspaceUsageService usage,
+                                                   Environment environment) {
+        System.setProperty("aster.workspace.max-total-bytes", environment.getProperty(
+                "aster.workspace.max-total-bytes", "1073741824"));
+        return new WorkspaceQuotaGuard(workspaces, usage,
+                Long.parseLong(environment.getProperty("aster.workspace.max-total-bytes", "1073741824")));
+    }
+
+    @Bean
+    public FileRetentionService fileRetentionService() {
+        return new FileRetentionService();
+    }
+
+    @Bean
+    public java.util.concurrent.ScheduledExecutorService retentionScheduler(
+            Environment environment, RetentionService retentionService, FileRetentionService fileRetention,
+            ConversationStore conversations, WorkspaceMemoryDocument workspaceMemory,
+            WorkspaceRegistry workspaces, MemoryManager memoryManager, MemorySyncOutbox outbox) {
+        var scheduler = new java.util.concurrent.ScheduledThreadPoolExecutor(1, runnable -> {
+            Thread thread = new Thread(runnable, "aster-retention");
+            thread.setDaemon(true);
+            return thread;
+        });
+        // Recovery is independent of retention: committed operations must be
+        // replayed after restart even when data cleanup is disabled.
+        scheduler.scheduleWithFixedDelay(() -> {
+            try {
+                for (var pending : outbox.pendingWorkspaces()) {
+                    var previousPrincipal = io.github.git13166956007.aster.security.SecurityContext.get();
+                    String previousTenant = io.github.git13166956007.aster.security.TenantContext.get();
+                    try {
+                        io.github.git13166956007.aster.security.SecurityContext.set(
+                                new io.github.git13166956007.aster.security.Principal(
+                                        "system", pending.tenantId(), Set.of("system")));
+                        workspaces.requireAccessible(pending.workspaceId());
+                        outbox.replay(pending.workspaceId());
+                    } catch (Exception exception) {
+                        System.getLogger(AsterRuntimeConfiguration.class.getName()).log(
+                                System.Logger.Level.WARNING, "Workspace memory recovery failed", exception);
+                    } finally {
+                        if (previousPrincipal == null) {
+                            io.github.git13166956007.aster.security.SecurityContext.clear();
+                            io.github.git13166956007.aster.security.TenantContext.set(previousTenant);
+                        } else {
+                            io.github.git13166956007.aster.security.SecurityContext.set(previousPrincipal);
+                        }
+                    }
+                }
+            } catch (Exception exception) {
+                System.getLogger(AsterRuntimeConfiguration.class.getName()).log(
+                        System.Logger.Level.WARNING, "Workspace memory recovery scan failed", exception);
+            }
+        }, 0, 60, java.util.concurrent.TimeUnit.SECONDS);
+        boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.retention.enabled", "false"));
+        if (enabled) {
+            long hours = Long.parseLong(environment.getProperty("aster.retention.conversation-hours", "720"));
+            long runHours = Long.parseLong(environment.getProperty("aster.retention.run-hours", "168"));
+            long memoryHours = Long.parseLong(environment.getProperty("aster.retention.memory-hours", "4320"));
+            double minimumMemoryConfidence = Double.parseDouble(environment.getProperty(
+                    "aster.retention.workspace-memory-min-confidence", "0.7"));
+            String tenants = environment.getProperty("aster.retention.tenants", "default");
+            long fileHours = Long.parseLong(environment.getProperty("aster.retention.file-hours", "168"));
+            scheduler.scheduleAtFixedRate(() -> {
+                for (String tenant : tenants.split(",")) {
+                    if (tenant.isBlank()) continue;
+                    try {
+                        retentionService.cleanup(tenant.trim(), java.time.Duration.ofHours(hours),
+                                java.time.Duration.ofHours(runHours), java.time.Duration.ofHours(memoryHours));
+                        var previousPrincipal = io.github.git13166956007.aster.security.SecurityContext.get();
+                        io.github.git13166956007.aster.security.SecurityContext.set(
+                                new io.github.git13166956007.aster.security.Principal(
+                                        "system", tenant.trim(), Set.of("system")));
+                        try {
+                            for (var workspace : workspaces.list()) {
+                                outbox.replay(workspace.id());
+                                var expired = workspaceMemory.expiredManagedIds(workspace.id(),
+                                        java.time.Duration.ofHours(memoryHours), minimumMemoryConfidence);
+                                for (Long memoryId : expired) memoryManager.pruneExpiredWorkspaceMemory(
+                                        workspace.id(), memoryId, java.time.Duration.ofHours(memoryHours),
+                                        minimumMemoryConfidence);
+                            }
+                        } finally {
+                            if (previousPrincipal == null) {
+                                io.github.git13166956007.aster.security.SecurityContext.clear();
+                            } else {
+                                io.github.git13166956007.aster.security.SecurityContext.set(previousPrincipal);
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // Retention is background maintenance and must not fail request threads.
+                    }
+                }
+            }, 1, Math.max(1, hours), java.util.concurrent.TimeUnit.HOURS);
+            scheduler.scheduleAtFixedRate(() -> {
+                for (String tenant : tenants.split(",")) {
+                    if (tenant.isBlank()) continue;
+                    var previousTenant = io.github.git13166956007.aster.security.TenantContext.get();
+                    var previousPrincipal = io.github.git13166956007.aster.security.SecurityContext.get();
+                    try {
+                        io.github.git13166956007.aster.security.SecurityContext.set(
+                                new io.github.git13166956007.aster.security.Principal(
+                                        "system", tenant.trim(), Set.of("system")));
+                        fileRetention.cleanup(
+                                workspaces.list().stream().map(profile ->
+                                        java.nio.file.Path.of(profile.directory())).toList(),
+                                java.nio.file.Path.of(environment.getProperty("aster.uploads.directory", "uploads")),
+                                java.time.Duration.ofHours(fileHours), conversations);
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (previousPrincipal == null) io.github.git13166956007.aster.security.SecurityContext.clear();
+                        else io.github.git13166956007.aster.security.SecurityContext.set(previousPrincipal);
+                    }
+                }
+            }, 1, Math.max(1, fileHours), java.util.concurrent.TimeUnit.HOURS);
+        }
+        return scheduler;
     }
 
     @Bean
@@ -524,8 +784,10 @@ public class AsterRuntimeConfiguration {
     @Bean
     public io.github.git13166956007.aster.attachment.ArtifactToolProvider artifactToolProvider(
             ToolRegistry tools, WorkspaceRegistry workspaces,
-            io.github.git13166956007.aster.attachment.AttachmentService attachments, ObjectMapper objectMapper) {
-        var provider = new io.github.git13166956007.aster.attachment.ArtifactToolProvider(workspaces, attachments, objectMapper);
+            io.github.git13166956007.aster.attachment.AttachmentService attachments, ObjectMapper objectMapper,
+            ContextManager contexts) {
+        var provider = new io.github.git13166956007.aster.attachment.ArtifactToolProvider(
+                workspaces, attachments, objectMapper, contexts);
         provider.register(tools);
         return provider;
     }
@@ -542,6 +804,14 @@ public class AsterRuntimeConfiguration {
     public SkillRegistry skillRegistry(Environment environment, SkillStateStore stateStore) {
         return new SkillRegistry(environment.getProperty("aster.skills.directory",
                 environment.getProperty("ASTER_SKILLS_DIR", "skills")), stateStore);
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.skill.SkillToolProvider skillToolProvider(
+            ToolRegistry tools, SkillRegistry skills, WorkspaceRegistry workspaces, ObjectMapper mapper) {
+        var provider = new io.github.git13166956007.aster.skill.SkillToolProvider(skills, workspaces, mapper);
+        provider.register(tools);
+        return provider;
     }
 
     @Bean(destroyMethod = "close")
@@ -574,8 +844,8 @@ public class AsterRuntimeConfiguration {
     }
 
     @Bean
-    public PlanRegistry planRegistry(PlanStore store) {
-        return new PlanRegistry(store);
+    public PlanRegistry planRegistry(PlanStore store, WorkspaceRegistry workspaces) {
+        return new PlanRegistry(store, workspaces);
     }
 
     @Bean
@@ -605,11 +875,12 @@ public class AsterRuntimeConfiguration {
     }
 
     @Bean
-    public ContextManager contextManager(ConversationStore conversationStore, Environment environment) {
+    public ContextManager contextManager(ConversationStore conversationStore, WorkspaceRegistry workspaces,
+                                         Environment environment) {
         return new ContextManager(conversationStore, Integer.parseInt(
                 environment.getProperty("aster.persistence.max-history-messages", "24")), Integer.parseInt(
                 environment.getProperty("aster.persistence.max-context-tokens", "12000")), Integer.parseInt(
-                environment.getProperty("aster.context.max-provider-tokens", "4000")));
+                environment.getProperty("aster.context.max-provider-tokens", "4000")), workspaces);
     }
 
     @Bean

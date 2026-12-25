@@ -45,9 +45,10 @@ public final class AttachmentController {
     }
 
     @GetMapping("/attachments/{fileId}")
-    public ResponseEntity<ByteArrayResource> downloadAttachment(@PathVariable String fileId) throws IOException {
+    public ResponseEntity<ByteArrayResource> downloadAttachment(@PathVariable String fileId) throws Exception {
         try {
             ChatAttachment attachment = attachments.describe(fileId);
+            contextManager.assertAccessible(attachments.conversationId(fileId));
             return ResponseEntity.ok().contentType(MediaType.parseMediaType(attachment.contentType()))
                     .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
                     .header("X-Content-Type-Options", "nosniff")

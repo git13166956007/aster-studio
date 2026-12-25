@@ -3,9 +3,14 @@ package io.github.git13166956007.aster.skill;
 import java.util.List;
 
 public record SkillInfo(String id, String name, String version, String description, boolean enabled,
-                        String content, List<String> resources) {
+                        String content, List<String> resources, String source) {
     public SkillInfo {
         resources = resources == null ? List.of() : List.copyOf(resources);
+    }
+
+    public SkillInfo(String id, String name, String version, String description, boolean enabled,
+                     String content, List<String> resources) {
+        this(id, name, version, description, enabled, content, resources, "tenant");
     }
 
     public SkillInfo(String id, String name, String description, boolean enabled, String content) {

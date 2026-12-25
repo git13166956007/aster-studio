@@ -24,6 +24,8 @@ public final class MariaDbSubAgentProfileStore implements SubAgentProfileStore {
         this.username = username;
         this.password = password;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_sub_agent_profile");
     }
 
     @Override

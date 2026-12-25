@@ -77,6 +77,8 @@ Compose 的数据库端口可通过 `ASTER_DB_PORT` 修改。需要后端只监�
 
 MariaDB 表由各 Store 的初始化代码创建和检查；Docker Compose 首次创建数据库时也会执行 `docker/mariadb/init/001_schema.sql`。
 
+升级到使用精确身份比较的版本前，必须停止所有新旧应用实例并备份数据库，确认备份可恢复后再启动升级；不要滚动升级。启动时各 Store 会将租户、用户及记忆作用域相关列迁移为 `utf8mb4_nopad_bin`，区分大小写、重音和尾随空格，且不改写身份值。迁移使用 DDL，可能长时间锁表；不支持该排序规则、权限不足或列定义被定制时会拒绝启动，需由管理员人工处理。DDL 并非跨表事务，迁移中断后应保持服务停机，排查后重试。旧版可能已按不精确规则错误关联身份和数据，变更排序规则无法恢复历史归属；上线前必须人工核对相关用户、成员关系和数据。应用整体仍仅支持单实例部署，数据库迁移锁只用于串行化新版迁移，不能阻止旧版读写。
+
 ### 主密钥
 
 启用 MariaDB 时需要保持 `ASTER_SECRET_KEY` 不变。模型 API Key 和 MCP 凭证会使用 AES-GCM 封装后保存，接口不会回显原始密钥。IDEA 本地启动时，如果没有设置 `ASTER_SECRET_KEY`，应用会读取项目根目录下被 Git 忽略的 `.aster-secret-key`；生产环境建议显式设置 `ASTER_SECRET_KEY` 或 `ASTER_SECRET_KEY_FILE`，主密钥不会写入 Git。
@@ -155,6 +157,14 @@ Sub-agent Profile 管理接口为 `GET/POST/PATCH/DELETE /api/v1/sub-agents`。�
 
 记忆接口为 `GET /api/v1/memories`、`GET /api/v1/memories/search`、`POST /api/v1/memories` 和 `DELETE /api/v1/memories/{id}`。记忆按 `namespace + subjectKey` 隔离，当前聊天会以 `conversation + conversationId` 自动检索相关记忆并注入系统上下文；前端设置中的记忆页面可以添加和删除记忆。设置 `ASTER_MEMORY_AUTO_EXTRACT_ENABLED=true` 后，每次完成聊天会用模型提取少量持久化事实/偏好，自动过滤疑似密钥、密码和短期任务信息并去重；提取失败不会影响聊天结果。
 
+工作区记忆保存在工作区根目录 `MEMORY.md`，用户记忆独立按租户和用户保存。前端按字符分页编辑，单页最多 4000 个 UTF-16 单元，并使用文档版本检查冲突；字符分页以流式方式读取，只在内存中保留请求页，但为计算文档哈希和字符总数，每次仍会扫描整个文件（上限 2 MB）。编辑操作仍会读取完整文件。内置存储的上下文原文搜索、回源和模型窗口以事件页扫描，单个超长事件仍需完整解码；普通会话搜索仍存在全量读取路径。插件存储必须提供稳定的会话生命周期标识，默认分页实现可能仍会全量读取。应用通过同一 MariaDB 工作区锁串行化托管记忆编辑和恢复，但外部编辑器或沙箱命令不参与该锁，可能产生并发冲突。服务整体仍仅支持单实例部署。
+
+为避免浏览器文本框改变原有换行，包含 CRLF 的记忆页面在前端只读；如需编辑，可用外部编辑器处理。非 UTF-8 记忆文件会被拒绝读取，以免替换非法字节后再写回造成损坏。
+
+记忆文件读取使用非阻塞、禁止跟随最终符号链接的打开方式，并在文件描述符上验证普通文件类型，避免被替换为管道时阻塞。当前安全读取支持 macOS 和 64 位 Linux 的 x86-64/ARM64；其他平台会拒绝读取而非降级为不安全的打开方式。外部进程若对文件原地并发写入，单次流式扫描仍不保证快照一致性。
+
+MariaDB 保留策略清除过期会话内容和事件后，会保留不含标题或摘要的会话 ID 占位记录，防止旧请求指向同 ID 的新工作区。占位记录会持续占用少量数据库空间；该策略不会自动重复使用会话 ID。
+
 ## 运行追踪与恢复
 
 ### 接口
@@ -197,7 +207,7 @@ Sub-agent Profile 管理接口为 `GET/POST/PATCH/DELETE /api/v1/sub-agents`。�
 
 ### 文件工具
 
-工作区文件工具是受控的真实执行适配器，默认关闭。启用后会注册 `workspace_list_files`、`workspace_read_file` 和 `workspace_write_file`；写工具是否真正可用由当前 Workspace Profile 的写入开关决定。Workspace Profile 保存名称、目录、启用/激活状态、读写字节上限、进程超时/输出上限和命令白名单，启用 MariaDB 后保存到 `aster_workspace_profile`，设置中的工作区页面可以新增、编辑、激活、禁用和删除。所有路径都必须位于当前 Profile 目录下；符号链接和绝对路径会被拒绝。写工具每次调用都会进入现有工具审批流程：
+工作区文件工具是受控的真实执行适配器，默认关闭。启用后会注册 `workspace_list_files`、`workspace_read_file` 和 `workspace_write_file`；写工具是否真正可用由当前 Workspace Profile 的写入开关和当前用户的 workspace 角色共同决定。Workspace Profile 保存名称、目录、启用/激活状态、读写字节上限、进程超时/输出上限和命令白名单，启用 MariaDB 后保存到 `aster_workspace_profile`。工作区归属于 tenant，用户通过 `aster_workspace_member` 加入，一个用户可以加入多个工作区。生产配置通过 `ASTER_WORKSPACE_ROOT` 分配受控目录，普通用户不能把工作区指向宿主机任意路径。所有路径都必须位于当前 Profile 目录下；符号链接和绝对路径会被拒绝。写工具每次调用都会进入现有工具审批流程：
 
 ```bash
 export ASTER_WORKSPACE_TOOLS_ENABLED=true
@@ -209,15 +219,15 @@ export ASTER_WORKSPACE_MAX_WRITE_BYTES=1000000
 
 ### 命令执行
 
-如果需要让 Agent 执行本地命令，可额外启用受控的 `workspace_exec` 工具。它只执行当前 Workspace Profile 命令白名单中的程序名，参数直接传给所选沙箱，不经过 shell 拼接；调用默认需要人工审批，并受 Profile 的超时和输出大小限制。默认 `host` 模式下，文件系统权限仍由操作系统用户决定，因此只应在专用工作区和低权限账户下开启。生产环境建议开启 Docker 沙箱模式，容器内关闭网络、禁止提升权限，并限制内存和 CPU：
+如果需要让 Agent 执行本地命令，可额外启用受控的 `workspace_exec` 工具。它只执行当前 Workspace Profile 命令白名单中的程序名，参数直接传给所选沙箱，不经过 shell 拼接；调用默认需要人工审批，并受 Profile 的超时和输出大小限制。生产默认使用 Docker 沙箱，容器内关闭网络、禁止提升权限、丢弃所有 capabilities，并限制内存、CPU、进程数和临时存储：
 
 ```bash
 export ASTER_WORKSPACE_PROCESS_ENABLED=true
 export ASTER_WORKSPACE_PROCESS_COMMANDS=git,printf
 export ASTER_WORKSPACE_PROCESS_MAX_TIMEOUT_SECONDS=120
 export ASTER_WORKSPACE_PROCESS_MAX_OUTPUT_BYTES=1000000
-export ASTER_WORKSPACE_PROCESS_SANDBOX_ENABLED=true
-export ASTER_WORKSPACE_PROCESS_SANDBOX_IMAGE=debian:stable-slim
+export ASTER_WORKSPACE_PROCESS_SANDBOX_MODE=docker
+export ASTER_WORKSPACE_PROCESS_SANDBOX_IMAGE=debian@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db
 export ASTER_WORKSPACE_PROCESS_SANDBOX_MEMORY=256m
 export ASTER_WORKSPACE_PROCESS_SANDBOX_CPUS=0.5
 export ASTER_WORKSPACE_PROCESS_SANDBOX_READ_ONLY_WORKSPACE=true
@@ -225,19 +235,31 @@ export ASTER_WORKSPACE_PROCESS_SANDBOX_READ_ONLY_WORKSPACE=true
 
 沙箱工作区默认允许进程写入。把 `ASTER_WORKSPACE_PROCESS_SANDBOX_READ_ONLY_WORKSPACE` 设为 `true` 后，Docker 会以只读方式挂载 `/workspace`，适合只读分析命令；需要写入时保持默认 `false`。
 
+`ASTER_WORKSPACE_MAX_TOTAL_BYTES` 对托管文件写入进行容量预检，并在命令运行期间周期检查工作区大小；这不是文件系统级硬配额，高速并发写入可能在检查间隔内超出阈值。生产环境若需要严格防止磁盘占满，应在承载工作区的存储层另行设置硬配额和监控。
+
+工作区根目录及其所有父目录必须由可信宿主管理员管理，不能允许租户或沙箱替换为符号链接；路径隔离不防护不可信宿主进程替换这些目录。
+
+文件工具不是外部并发写入的事务：补丁在替换前会检查原文，但检查与替换之间仍可能被外部进程修改；替换文件也不保证保留 ACL、扩展属性或硬链接关系。新建补丁文件和普通文件写入在写失败时可能留下不完整文件。需要严格保护的数据应使用版本控制或备份，且避免并发编辑。
+
 ### Shell 执行
 
-`shell_exec` 默认启用，用于支持管道、重定向和完整 `sh -c` 语法的命令。执行目录必须位于当前激活的 Workspace Profile 内，且工作区需要开启写入；每次调用都需要审批（`FULL_ACCESS` 显式放行时例外），并受 Workspace 的超时和输出上限约束。可用 `ASTER_SHELL_TOOL_ENABLED=false` 关闭。它直接运行在当前宿主进程所在环境，不等同于 Docker 隔离；需要强隔离时请使用 `workspace_exec` 的 Docker 沙箱。
+`shell_exec` 默认启用，用于支持管道、重定向和完整 `sh -c` 语法的命令。它与 `workspace_exec`、Git 和 LSP 一样必须经过同一个 `WorkspaceSandbox`，默认在 Docker 中执行；执行目录必须位于当前 Workspace Profile 内，且工作区和当前用户都需要写入权限。每次调用都需要审批（`FULL_ACCESS` 显式放行时例外），并受 Workspace 超时和输出上限约束。Docker 或沙箱配置不可用时默认 fail-closed，不会退回宿主机。只有显式设置 `ASTER_WORKSPACE_PROCESS_SANDBOX_MODE=host` 和 `ASTER_WORKSPACE_PROCESS_SANDBOX_ALLOW_HOST_EXECUTION=true`，且未启用认证时才允许开发用途的宿主执行。
+
+沙箱挂载排除宿主工作区内的子挂载，Docker 无法保证时会拒绝执行。Git 与 LSP 检查无论工作区配置如何始终只读挂载；宿主开发模式也无法提供这两个检查工具。Java 诊断禁用注解处理器，Java 和 Python 的编译缓存写入临时目录。默认沙箱镜像不包含 Git 或语言工具链，使用对应功能需配置包含所需工具的可信沙箱镜像。
 
 ### 管理接口
 
-工作区管理接口为 `GET/POST /api/v1/workspaces`、`PATCH/DELETE /api/v1/workspaces/{id}` 和 `POST /api/v1/workspaces/{id}/activate`。工作区工具不允许通过 HTTP 直接绕过 Agent 审批执行；插件和 MCP 工具也继续复用统一的 `ToolRegistry`、白名单、审批和 Run Trace 边界。
+工作区管理接口为 `GET/POST /api/v1/workspaces`、`PATCH/DELETE /api/v1/workspaces/{id}`、`POST /api/v1/workspaces/{id}/activate`，成员管理为 `GET/POST /api/v1/workspaces/{id}/members` 和 `DELETE /api/v1/workspaces/{id}/members/{userId}`。工作区工具不允许通过 HTTP 直接绕过 Agent 审批执行；插件和 MCP 工具也继续复用统一的 `ToolRegistry`、白名单、审批和 Run Trace 边界。
 
 ## 上下文管理
 
 ### 窗口与裁剪
 
-上下文窗口同时受 `ASTER_MAX_HISTORY_MESSAGES` 和 `ASTER_MAX_CONTEXT_TOKENS` 限制，按最新消息优先裁剪；长对话会在聊天前尝试生成滚动摘要，摘要独立保存于会话记录并在读取上下文时临时注入，不会改写原始消息。
+上下文窗口同时受 `ASTER_MAX_HISTORY_MESSAGES` 和 `ASTER_MAX_CONTEXT_TOKENS` 限制，按最新消息优先裁剪；长对话会在聊天前尝试生成分段交接摘要，摘要独立保存于会话记录并在读取上下文时临时注入，不会改写原始消息。`GET /api/v1/conversations/{id}/context` 和 `POST /api/v1/conversations/{id}/compact` 可查看和触发压缩；压缩后可使用 `context_search` 和 `context_read` 按原始消息回源。
+
+摘要是有损的，不能保证包含每个原始细节；回源依赖原始消息仍在保留期内。模型未配置上下文窗口或精确 tokenizer 时，请求预算采用估算并保留余量，而非对所有模型提供绝对 token 上限保证。
+
+回源分页时应在后续 `context_read` 调用传入首个结果的 `eventId` 作为 `expectedEventId`，以检测消息索引指向的事件变化。事件序号上界会排除扫描开始后的追加，但不构成数据库事务快照；发现清理导致扫描缺口时会报错要求重试。
 
 ### 会话操作接口
 
@@ -249,7 +271,7 @@ export ASTER_WORKSPACE_PROCESS_SANDBOX_READ_ONLY_WORKSPACE=true
 | 消息搜索 | `GET /api/v1/conversations/{id}/search?query=...` |
 | 分叉会话 | `POST /api/v1/conversations/{id}/fork` |
 
-`GET /api/v1/conversations/{id}/context` 可查看当前消息数、估算 token 数和是否发生裁剪。摘要模型不可用时会回退到原有裁剪策略；默认使用兼容估算，Provider 可通过 `ModelTokenizer` 提供更精确的实现。分叉会复制消息和滚动摘要并生成新的持久化 Conversation ID。
+`GET /api/v1/conversations/{id}/context` 可查看当前消息数、估算 token 数和是否发生裁剪。摘要模型不可用时会回退到原有裁剪策略；默认使用兼容估算，Provider 可通过 `ModelTokenizer` 提供更精确的实现。分叉会复制消息和摘要，并继承源会话的 workspace ID。
 
 ### 调试工具
 
@@ -279,6 +301,10 @@ enabled: true
 ```
 
 Skills 管理接口为 `GET /api/v1/skills`、`PATCH /api/v1/skills/{id}` 和 `POST /api/v1/skills/refresh`，前端的 `MCP`、`Skills` 入口也可以直接管理它们。
+
+Skills 页面支持 ZIP 预览和导入。服务端限制上传和解压体积、文件数量与路径；导入包默认禁用，必须审查后手动启用。归档内脚本不会因安装或读取而自动执行；资源可通过页面或 `skill_read_resource` 按字节分页读取，单个资源最多读取 2 MB。创建、修改和删除租户 Skill 需要租户管理员角色；工作区 Skill 需要工作区所有者或管理员，并只向可访问该工作区的用户显示。默认租户沿用原 `skills/`；其他租户及工作区使用隔离目录和启用状态。系统内置的 `create_skill` 是只读指引；页面创建向导可调用默认模型生成可编辑的草稿，用户确认保存后才写入文件。
+
+聊天输入 `/compact` 可以手动压缩当前会话，不受自动压缩阈值限制。压缩需要模型调用，原始消息保留；运行或工具调用未结束时应等待。服务端对已存在的活跃 Run 会拒绝操作，但与新 Run 并发启动之间目前没有全局原子互斥保证。
 
 前端 `Skills` 入口还支持通过 `POST /api/v1/skills` 安装或更新受控的 `skills/<id>/SKILL.md`，以及通过 `DELETE /api/v1/skills/{id}` 卸载 Skill 包。ID 只允许安全目录名，正文上限为 1 MB；卸载会同时清理持久化启用状态。
 

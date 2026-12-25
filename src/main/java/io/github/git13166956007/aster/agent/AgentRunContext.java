@@ -11,14 +11,24 @@ public record AgentRunContext(
         String agentId,
         String scopeId,
         String requestedRunId,
-        java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> attachments) {
+        java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> attachments,
+        String workspaceId) {
+    public AgentRunContext(String parentRunId, RunKind kind, String conversationId,
+                           String planId, String stepId, String agentId, String scopeId,
+                           String requestedRunId,
+                           java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> attachments) {
+        this(parentRunId, kind, conversationId, planId, stepId, agentId, scopeId, requestedRunId,
+                attachments, null);
+    }
     public AgentRunContext(String parentRunId, RunKind kind, String conversationId,
                            String planId, String stepId, String agentId, String scopeId, String requestedRunId) {
-        this(parentRunId, kind, conversationId, planId, stepId, agentId, scopeId, requestedRunId, java.util.List.of());
+        this(parentRunId, kind, conversationId, planId, stepId, agentId, scopeId, requestedRunId,
+                java.util.List.of(), null);
     }
     public AgentRunContext(String parentRunId, RunKind kind, String conversationId,
                            String planId, String stepId, String agentId, String scopeId) {
-        this(parentRunId, kind, conversationId, planId, stepId, agentId, scopeId, null);
+        this(parentRunId, kind, conversationId, planId, stepId, agentId, scopeId, null,
+                java.util.List.of(), null);
     }
     public AgentRunContext(String parentRunId, RunKind kind, String conversationId,
                            String planId, String stepId, String agentId) {
@@ -43,14 +53,22 @@ public record AgentRunContext(
     }
 
     public AgentRunContext withScopeId(String nextScopeId) {
-        return new AgentRunContext(parentRunId, kind, conversationId, planId, stepId, agentId, nextScopeId, requestedRunId, attachments);
+        return new AgentRunContext(parentRunId, kind, conversationId, planId, stepId, agentId, nextScopeId,
+                requestedRunId, attachments, workspaceId);
     }
 
     public AgentRunContext withRequestedRunId(String runId) {
-        return new AgentRunContext(parentRunId, kind, conversationId, planId, stepId, agentId, scopeId, runId, attachments);
+        return new AgentRunContext(parentRunId, kind, conversationId, planId, stepId, agentId, scopeId, runId,
+                attachments, workspaceId);
     }
 
     public AgentRunContext withAttachments(java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> files) {
-        return new AgentRunContext(parentRunId, kind, conversationId, planId, stepId, agentId, scopeId, requestedRunId, files);
+        return new AgentRunContext(parentRunId, kind, conversationId, planId, stepId, agentId, scopeId,
+                requestedRunId, files, workspaceId);
+    }
+
+    public AgentRunContext withWorkspaceId(String value) {
+        return new AgentRunContext(parentRunId, kind, conversationId, planId, stepId, agentId, scopeId,
+                requestedRunId, attachments, value);
     }
 }

@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import io.github.git13166956007.aster.security.TenantContext;
 
 public final class MariaDbEventJournal implements EventJournal {
     private final String jdbcUrl;
@@ -24,14 +25,16 @@ public final class MariaDbEventJournal implements EventJournal {
         this.password = password;
         this.objectMapper = objectMapper == null ? new ObjectMapper() : objectMapper;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_event_journal");
     }
 
     @Override
     public synchronized void append(EventRecord record) throws Exception {
         try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(
-                     "INSERT INTO aster_event_journal (event_id, event_name, payload_json, value_json, accepted, reason, error, occurred_at) "
-                             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE event_id=VALUES(event_id)")) {
+                     "INSERT INTO aster_event_journal (event_id, event_name, payload_json, value_json, accepted, reason, error, occurred_at, tenant_id) "
+                             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE event_id=VALUES(event_id)")) {
             statement.setString(1, record.id());
             statement.setString(2, record.eventName());
             statement.setString(3, objectMapper.writeValueAsString(record.payload()));
@@ -40,6 +43,7 @@ public final class MariaDbEventJournal implements EventJournal {
             statement.setString(6, record.reason());
             statement.setString(7, record.error());
             statement.setTimestamp(8, Timestamp.from(record.occurredAt()));
+            statement.setString(9, TenantContext.get());
             statement.executeUpdate();
             EventRecord existing = readById(connection, record.id());
             if (existing == null || !same(existing, record)) {
@@ -55,7 +59,8 @@ public final class MariaDbEventJournal implements EventJournal {
         try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT event_id, event_name, payload_json, value_json, accepted, reason, error, occurred_at "
-                             + "FROM aster_event_journal ORDER BY id")) {
+                             + "FROM aster_event_journal WHERE tenant_id=? ORDER BY id")) {
+            statement.setString(1, TenantContext.get());
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     JsonNode payload = objectMapper.readTree(rows.getString("payload_json"));
@@ -79,9 +84,10 @@ public final class MariaDbEventJournal implements EventJournal {
         try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT id, event_id, event_name, payload_json, value_json, accepted, reason, error, occurred_at "
-                             + "FROM aster_event_journal WHERE id>? ORDER BY id LIMIT ?")) {
-            statement.setLong(1, afterCursor);
-            statement.setInt(2, limit + 1);
+                             + "FROM aster_event_journal WHERE tenant_id=? AND id>? ORDER BY id LIMIT ?")) {
+            statement.setString(1, TenantContext.get());
+            statement.setLong(2, afterCursor);
+            statement.setInt(3, limit + 1);
             try (ResultSet rows = statement.executeQuery()) {
                 boolean hasMore = false;
                 while (rows.next()) {
@@ -109,8 +115,9 @@ public final class MariaDbEventJournal implements EventJournal {
     private EventRecord readById(Connection connection, String eventId) throws Exception {
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT event_id, event_name, payload_json, value_json, accepted, reason, error, occurred_at "
-                        + "FROM aster_event_journal WHERE event_id=?")) {
+                        + "FROM aster_event_journal WHERE event_id=? AND tenant_id=?")) {
             statement.setString(1, eventId);
+            statement.setString(2, TenantContext.get());
             try (ResultSet rows = statement.executeQuery()) {
                 if (!rows.next()) return null;
                 String valueJson = rows.getString("value_json");
@@ -148,10 +155,20 @@ public final class MariaDbEventJournal implements EventJournal {
                              + "event_name VARCHAR(255) NOT NULL, payload_json LONGTEXT NOT NULL, "
                              + "value_json LONGTEXT NULL, accepted BOOLEAN NOT NULL, reason TEXT NULL, "
                              + "error TEXT NULL, occurred_at TIMESTAMP(3) NOT NULL, "
-                             + "UNIQUE KEY uq_aster_event_journal_event_id (event_id), "
+                             + "tenant_id VARCHAR(128) NOT NULL DEFAULT 'default', "
+                             + "UNIQUE KEY uq_aster_event_journal_tenant_event (tenant_id, event_id), "
                              + "INDEX idx_aster_event_journal_time (occurred_at, id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")) {
             statement.executeUpdate();
+            try (PreparedStatement alter = connection.prepareStatement(
+                    "ALTER TABLE aster_event_journal ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(128) NOT NULL DEFAULT 'default'")) {
+                alter.executeUpdate();
+            }
             migrateEventId(connection);
+            try (PreparedStatement alter = connection.prepareStatement(
+                    "ALTER TABLE aster_event_journal ADD INDEX IF NOT EXISTS idx_aster_event_journal_tenant_time "
+                            + "(tenant_id, occurred_at, id)")) {
+                alter.executeUpdate();
+            }
         } catch (SQLException exception) {
             throw new IllegalStateException("failed to initialize event journal schema", exception);
         }
@@ -173,10 +190,29 @@ public final class MariaDbEventJournal implements EventJournal {
             statement.executeUpdate();
         }
         try (PreparedStatement statement = connection.prepareStatement(
-                "ALTER TABLE aster_event_journal ADD UNIQUE KEY uq_aster_event_journal_event_id (event_id)")) {
+                "ALTER TABLE aster_event_journal ADD UNIQUE KEY uq_aster_event_journal_tenant_event (tenant_id, event_id)")) {
             statement.executeUpdate();
         } catch (SQLException exception) {
             if (!isDuplicateKey(exception)) throw exception;
+        }
+        try (ResultSet indexes = connection.getMetaData().getIndexInfo(connection.getCatalog(), null,
+                "aster_event_journal", true, false)) {
+            java.util.Map<String, java.util.SortedMap<Short, String>> unique = new java.util.HashMap<>();
+            while (indexes.next()) {
+                String name = indexes.getString("INDEX_NAME");
+                String column = indexes.getString("COLUMN_NAME");
+                if (name != null && column != null && !"PRIMARY".equalsIgnoreCase(name))
+                    unique.computeIfAbsent(name, ignored -> new java.util.TreeMap<>())
+                            .put(indexes.getShort("ORDINAL_POSITION"), column);
+            }
+            for (var entry : unique.entrySet()) {
+                if (!new ArrayList<>(entry.getValue().values()).equals(List.of("event_id"))) continue;
+                String quoted = entry.getKey().replace("`", "``");
+                try (PreparedStatement drop = connection.prepareStatement(
+                        "ALTER TABLE aster_event_journal DROP INDEX `" + quoted + "`")) {
+                    drop.executeUpdate();
+                }
+            }
         }
     }
 

@@ -29,6 +29,10 @@ public final class ToolExecutionContext {
         return "default";
     }
 
-    public record Context(String runId, String conversationId, String agentId, String mode) {
+    public record Context(String runId, String conversationId, String agentId, String mode,
+                          String workspaceId) {
+        public Context(String runId, String conversationId, String agentId, String mode) {
+            this(runId, conversationId, agentId, mode, null);
+        }
     }
 }

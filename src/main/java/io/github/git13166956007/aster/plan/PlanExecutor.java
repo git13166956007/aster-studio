@@ -45,10 +45,18 @@ public final class PlanExecutor implements AutoCloseable {
         Plan plan = plans.start(id);
         String runId = startRun(plan);
         String tenant = TenantContext.get();
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
         executor.submit(() -> {
-            TenantContext.set(tenant);
+            if (principal != null) io.github.git13166956007.aster.security.SecurityContext.set(principal);
+            else TenantContext.set(tenant);
+            io.github.git13166956007.aster.tool.ToolExecutionContext.set(
+                    new io.github.git13166956007.aster.tool.ToolExecutionContext.Context(
+                            null, null, plan.agentId(), "execution", plan.workspaceId()));
             try { run(plan.id(), apiKey, runId); }
-            finally { TenantContext.clear(); }
+            finally {
+                io.github.git13166956007.aster.tool.ToolExecutionContext.clear();
+                io.github.git13166956007.aster.security.SecurityContext.clear();
+            }
         });
         return plan;
     }
@@ -62,11 +70,20 @@ public final class PlanExecutor implements AutoCloseable {
         } catch (Exception ignored) {
             return;
         }
-        for (Plan plan : plans.list()) {
+        for (Plan plan : plans.recoveryPlans()) {
+            var previous = io.github.git13166956007.aster.security.SecurityContext.get();
+            io.github.git13166956007.aster.security.SecurityContext.set(
+                    new io.github.git13166956007.aster.security.Principal(
+                            plan.ownerUserId() == null ? "system" : plan.ownerUserId(),
+                            plan.tenantId(),
+                            Set.of("system")));
             try {
                 recoverPlan(plan, savedRuns);
             } catch (Exception ignored) {
                 // A malformed persisted plan must not prevent other plans from recovering.
+            } finally {
+                if (previous == null) io.github.git13166956007.aster.security.SecurityContext.clear();
+                else io.github.git13166956007.aster.security.SecurityContext.set(previous);
             }
         }
     }
@@ -92,7 +109,18 @@ public final class PlanExecutor implements AutoCloseable {
         }
         plans.requeueRunningSteps(plan.id());
         event(planRun.id(), "plan_recovered", "resuming after application restart");
-        executor.submit(() -> run(plan.id(), null, planRun.id()));
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+        executor.submit(() -> {
+            if (principal != null) io.github.git13166956007.aster.security.SecurityContext.set(principal);
+            io.github.git13166956007.aster.tool.ToolExecutionContext.set(
+                    new io.github.git13166956007.aster.tool.ToolExecutionContext.Context(
+                            planRun.id(), null, plan.agentId(), "execution", plan.workspaceId()));
+            try { run(plan.id(), null, planRun.id()); }
+            finally {
+                io.github.git13166956007.aster.tool.ToolExecutionContext.clear();
+                io.github.git13166956007.aster.security.SecurityContext.clear();
+            }
+        });
     }
 
     public Plan cancel(String id) {
@@ -191,7 +219,8 @@ public final class PlanExecutor implements AutoCloseable {
                 io.github.git13166956007.aster.agent.AgentRunResult result = step.subAgentId() == null
                         ? agentLoop.runDetailed(instruction, apiKey, List.of(), current.modelId(),
                         current.agentId(), AgentMode.EXECUTION, null, null,
-                        AgentRunContext.child(stepRunId, RunKind.AGENT, null, planId, step.id(), current.agentId()))
+                        AgentRunContext.child(stepRunId, RunKind.AGENT, null, planId, step.id(), current.agentId())
+                                .withWorkspaceId(current.workspaceId()))
                         : subAgents.runForExecution(instruction, apiKey, step.subAgentId(), stepRunId,
                         planId, step.id());
                 if (result.pendingApproval() != null) {
@@ -230,7 +259,9 @@ public final class PlanExecutor implements AutoCloseable {
     private String startRun(Plan plan) {
         if (runs == null) return null;
         try {
-            return runs.start(new RunSpec(null, RunKind.PLAN, null, plan.id(), null, plan.agentId(), plan.modelId()));
+            var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+            return runs.start(new RunSpec(null, RunKind.PLAN, null, plan.id(), null, plan.agentId(), plan.modelId(),
+                    plan.workspaceId(), principal == null ? null : principal.userId()));
         } catch (Exception exception) {
             throw new IllegalStateException("failed to start plan run", exception);
         }
@@ -240,8 +271,9 @@ public final class PlanExecutor implements AutoCloseable {
         if (runs == null) return null;
         try {
             runs.event(parentRunId, "plan_step_started", step.id());
+            var principal = io.github.git13166956007.aster.security.SecurityContext.get();
             return runs.start(new RunSpec(parentRunId, RunKind.PLAN_STEP, null, planId, step.id(),
-                    step.subAgentId(), null));
+                    step.subAgentId(), null, planWorkspace(planId), principal == null ? null : principal.userId()));
         } catch (Exception exception) {
             throw new IllegalStateException("failed to start plan step run", exception);
         }
@@ -253,6 +285,12 @@ public final class PlanExecutor implements AutoCloseable {
             runs.event(runId, type, payload);
         } catch (Exception ignored) {
         }
+    }
+
+    private String planWorkspace(String planId) {
+        Plan plan = plans.recoveryPlans().stream().filter(candidate -> candidate.id().equals(planId))
+                .findFirst().orElse(null);
+        return plan == null ? null : plan.workspaceId();
     }
 
     private void completeRun(String runId, String output) {

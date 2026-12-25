@@ -27,6 +27,8 @@ public final class MariaDbApiKeyStore implements ApiKeyStore {
         this.password = password;
         this.objectMapper = objectMapper;
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_api_key", "aster_user");
     }
 
     @Override
@@ -60,6 +62,40 @@ public final class MariaDbApiKeyStore implements ApiKeyStore {
             }
         } catch (SQLException exception) {
             throw new IllegalStateException("failed to authenticate API key", exception);
+        }
+    }
+
+    @Override
+    public boolean userExists(String tenantId, String userId) {
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT 1 FROM aster_api_key WHERE tenant_id=? AND user_id=? AND enabled=TRUE "
+                             + "UNION SELECT 1 FROM aster_user WHERE tenant_id=? AND user_id=? AND enabled=TRUE LIMIT 1")) {
+            statement.setString(1, tenantId);
+            statement.setString(2, userId);
+            statement.setString(3, tenantId);
+            statement.setString(4, userId);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        } catch (SQLException exception) {
+            throw new IllegalStateException("failed to verify workspace member identity", exception);
+        }
+    }
+
+    @Override
+    public void registerUser(Principal principal) {
+        if (principal == null) return;
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO aster_user (tenant_id, user_id, enabled) VALUES (?, ?, TRUE) "
+                             + "ON DUPLICATE KEY UPDATE enabled=TRUE")) {
+            statement.setString(1, principal.tenantId());
+            statement.setString(2, principal.userId());
+            statement.executeUpdate();
+        } catch (SQLException exception) {
+            // User registration is best effort during authentication; the
+            // aster_user table is provisioned by ensureSchema on startup.
         }
     }
 
@@ -102,6 +138,18 @@ public final class MariaDbApiKeyStore implements ApiKeyStore {
             statement.executeUpdate();
         } catch (SQLException exception) {
             throw new IllegalStateException("failed to initialize aster_api_key table", exception);
+        }
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "CREATE TABLE IF NOT EXISTS aster_user ("
+                             + "tenant_id VARCHAR(128) NOT NULL, user_id VARCHAR(128) NOT NULL, "
+                             + "enabled BOOLEAN NOT NULL DEFAULT TRUE, "
+                             + "created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), "
+                             + "updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3), "
+                             + "PRIMARY KEY (tenant_id, user_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")) {
+            statement.executeUpdate();
+        } catch (SQLException exception) {
+            throw new IllegalStateException("failed to initialize aster_user table", exception);
         }
     }
 

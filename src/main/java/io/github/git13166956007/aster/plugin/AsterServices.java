@@ -5,6 +5,8 @@ import io.github.git13166956007.aster.agent.SubAgentProfileRegistry;
 import io.github.git13166956007.aster.context.ContextManager;
 import io.github.git13166956007.aster.context.ConversationStore;
 import io.github.git13166956007.aster.memory.MemoryManager;
+import io.github.git13166956007.aster.memory.WorkspaceMemoryDocument;
+import io.github.git13166956007.aster.memory.UserMemoryDocument;
 import io.github.git13166956007.aster.mcp.McpServerRegistry;
 import io.github.git13166956007.aster.model.ModelRegistry;
 import io.github.git13166956007.aster.run.RunManager;
@@ -26,6 +28,10 @@ public final class AsterServices {
     public static final ServiceKey<AgentProfileRegistry> AGENTS = new ServiceKey<AgentProfileRegistry>("agents", AgentProfileRegistry.class);
     public static final ServiceKey<SubAgentProfileRegistry> SUB_AGENTS = new ServiceKey<SubAgentProfileRegistry>("sub-agents", SubAgentProfileRegistry.class);
     public static final ServiceKey<MemoryManager> MEMORIES = new ServiceKey<MemoryManager>("memories", MemoryManager.class);
+    public static final ServiceKey<WorkspaceMemoryDocument> WORKSPACE_MEMORY =
+            new ServiceKey<WorkspaceMemoryDocument>("workspace.memory", WorkspaceMemoryDocument.class);
+    public static final ServiceKey<UserMemoryDocument> USER_MEMORY =
+            new ServiceKey<UserMemoryDocument>("user.memory", UserMemoryDocument.class);
     public static final ServiceKey<ContextManager> CONTEXT = new ServiceKey<ContextManager>("context", ContextManager.class);
     public static final ServiceKey<RunManager> RUNS = new ServiceKey<RunManager>("runs", RunManager.class);
     public static final ServiceKey<WorkspaceRegistry> WORKSPACES = new ServiceKey<WorkspaceRegistry>("workspaces", WorkspaceRegistry.class);

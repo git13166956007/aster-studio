@@ -29,6 +29,8 @@ public final class MariaDbModelProfileStore implements ModelProfileStore {
         this.password = password;
         this.secrets = new SecretCipher(masterKey);
         ensureSchema();
+        io.github.git13166956007.aster.security.MariaDbIdentitySchema.ensure(jdbcUrl, username, password,
+                "aster_model_profile");
     }
 
     @Override

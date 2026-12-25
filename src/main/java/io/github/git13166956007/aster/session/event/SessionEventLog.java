@@ -15,6 +15,12 @@ public interface SessionEventLog {
 
     List<SessionEvent> read(String sessionId) throws Exception;
 
+    /** Captures an upper sequence boundary for a paged scan. */
+    default long lastSequence(String sessionId) throws Exception {
+        List<SessionEvent> all = read(sessionId);
+        return all.isEmpty() ? 0 : all.get(all.size() - 1).sequence();
+    }
+
     /** Reads a bounded page after a session sequence number. */
     default SessionEventPage read(String sessionId, long afterSequence, int limit) throws Exception {
         if (sessionId == null || sessionId.isBlank()) throw new IllegalArgumentException("session ID is required");

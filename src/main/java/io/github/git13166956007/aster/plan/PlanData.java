@@ -5,6 +5,8 @@ import java.time.Instant;
 record PlanData(
         String id,
         String tenantId,
+        String ownerUserId,
+        String workspaceId,
         String title,
         String goal,
         String agentId,

@@ -1,7 +1,9 @@
 package io.github.git13166956007.aster.tool;
 
 import io.github.git13166956007.aster.workspace.WorkspaceProfile;
+import io.github.git13166956007.aster.workspace.WorkspaceMember;
 import io.github.git13166956007.aster.workspace.WorkspaceRegistry;
+import io.github.git13166956007.aster.maintenance.WorkspaceQuotaGuard;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -36,29 +38,40 @@ public final class WorkspaceProcessToolProvider implements AutoCloseable {
     private final ObjectMapper objectMapper;
     private final ExecutorService readers = Executors.newCachedThreadPool();
     private final WorkspaceSandbox sandbox;
+    private final WorkspaceQuotaGuard quota;
 
     public WorkspaceProcessToolProvider(Path root, Set<String> allowedCommands, int maxTimeoutSeconds,
-                                        long maxOutputBytes, ObjectMapper objectMapper) {
+                                        long maxOutputBytes, ObjectMapper objectMapper,
+                                        WorkspaceSandbox sandbox) {
+        this(root, allowedCommands, maxTimeoutSeconds, maxOutputBytes, objectMapper, sandbox, null);
+    }
+
+    public WorkspaceProcessToolProvider(Path root, Set<String> allowedCommands, int maxTimeoutSeconds,
+                                        long maxOutputBytes, ObjectMapper objectMapper,
+                                        WorkspaceSandbox sandbox, WorkspaceQuotaGuard quota) {
         Path initialized = initializeRoot(root);
         validateTimeout(maxTimeoutSeconds);
         validateBytes(maxOutputBytes);
         this.workspaces = null;
-        this.sandbox = new HostWorkspaceSandbox();
+        this.sandbox = Objects.requireNonNull(sandbox, "sandbox");
+        this.quota = quota;
         this.fixedProfile = new WorkspaceProfile("fixed", "Fixed workspace", initialized.toString(), true, true,
                 false, 1_000_000, 1_000_000, maxTimeoutSeconds, maxOutputBytes, normalizeCommands(allowedCommands));
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
     }
 
-    public WorkspaceProcessToolProvider(WorkspaceRegistry workspaces, ObjectMapper objectMapper) {
-        this(workspaces, objectMapper, new HostWorkspaceSandbox());
+    public WorkspaceProcessToolProvider(WorkspaceRegistry workspaces, ObjectMapper objectMapper,
+                                        WorkspaceSandbox sandbox) {
+        this(workspaces, objectMapper, sandbox, null);
     }
 
     public WorkspaceProcessToolProvider(WorkspaceRegistry workspaces, ObjectMapper objectMapper,
-                                        WorkspaceSandbox sandbox) {
+                                        WorkspaceSandbox sandbox, WorkspaceQuotaGuard quota) {
         this.workspaces = workspaces;
         this.fixedProfile = null;
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         this.sandbox = Objects.requireNonNull(sandbox, "sandbox");
+        this.quota = quota;
     }
 
     public void register(ToolRegistry tools) {
@@ -76,6 +89,7 @@ public final class WorkspaceProcessToolProvider implements AutoCloseable {
         if (command == null || command.isBlank()) throw new IllegalArgumentException("command is required");
         command = command.trim();
         WorkspaceProfile profile = profile();
+        requireWorkspaceWriter();
         if (command.contains("/") || command.contains("\\") || !profile.allowedCommands().contains(command)) {
             throw new IllegalArgumentException("command is not allowlisted: " + command);
         }
@@ -99,11 +113,20 @@ public final class WorkspaceProcessToolProvider implements AutoCloseable {
         }
 
         long maxOutputBytes = profile.maxProcessOutputBytes();
-        Process process = sandbox.start(commandLine, Path.of(profile.directory()));
-        Future<ProcessOutput> output = readers.submit(() -> readOutput(process.getInputStream(), maxOutputBytes));
-        try {
+        if (quota != null) quota.assertAvailableFor(Math.max(1024, maxOutputBytes));
+        Path workspaceRoot = Path.of(profile.directory()).toRealPath();
+        Path outputFile = outputFile(workspaceRoot, profile.id());
+        try (var artifact = openSafeOutput(workspaceRoot, outputFile.getFileName())) {
+            Process process = sandbox.start(commandLine, workspaceRoot, workspaceRoot, profile.networkName());
+            AutoCloseable quotaWatch = null;
+            Future<ProcessOutput> output = null;
+            try {
+            quotaWatch = quota == null ? () -> { }
+                    : quota.watch(workspaceRoot, process, () -> sandbox.terminate(process));
+            output = readers.submit(() -> readOutput(process.getInputStream(), maxOutputBytes, artifact.stream(),
+                    artifact.persisted() ? outputFile.getFileName().toString() : null));
             boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-            if (!finished) destroyProcess(process);
+            if (!finished) terminate(process);
             ProcessOutput captured = output.get(5, TimeUnit.SECONDS);
 
             ObjectNode result = objectMapper.createObjectNode();
@@ -114,42 +137,98 @@ public final class WorkspaceProcessToolProvider implements AutoCloseable {
             result.put("timedOut", !finished);
             result.put("sandbox", sandbox.id());
             result.put("truncated", captured.truncated());
+            if (captured.artifactPath() != null) result.put("outputArtifact", captured.artifactPath());
             result.put("output", captured.text());
             return objectMapper.writeValueAsString(result);
         } catch (InterruptedException exception) {
-            output.cancel(true);
-            destroyProcess(process);
+            if (output != null) output.cancel(true);
+            terminate(process);
             Thread.currentThread().interrupt();
             throw exception;
         } catch (Exception exception) {
-            output.cancel(true);
-            destroyProcess(process);
+            if (output != null) output.cancel(true);
+            terminate(process);
             throw exception;
+        } finally {
+            if (quotaWatch != null) try { quotaWatch.close(); } catch (Exception ignored) { }
+            if (process.isAlive()) terminate(process);
+        }
         }
     }
 
-    private ProcessOutput readOutput(InputStream input, long maxOutputBytes) throws IOException {
+    private ProcessOutput readOutput(InputStream input, long maxOutputBytes, java.io.OutputStream destination,
+                                     String outputName) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
-        byte[] buffer = new byte[8192];
-        long remaining = maxOutputBytes;
-        boolean truncated = false;
-        int read;
-        while ((read = input.read(buffer)) != -1) {
-            if (remaining > 0) {
-                int kept = (int) Math.min(remaining, read);
-                output.write(buffer, 0, kept);
-                remaining -= kept;
-                if (kept < read) truncated = true;
-            } else {
-                truncated = true;
+        try (var artifact = new BoundedArtifactOutputStream(destination, 10_000_000)) {
+            byte[] buffer = new byte[8192];
+            long remaining = maxOutputBytes;
+            boolean truncated = false;
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                artifact.write(buffer, 0, read);
+                if (remaining > 0) {
+                    int kept = (int) Math.min(remaining, read);
+                    output.write(buffer, 0, kept);
+                    remaining -= kept;
+                    if (kept < read) truncated = true;
+                } else {
+                    truncated = true;
+                }
+            }
+            return new ProcessOutput(output.toString(StandardCharsets.UTF_8), truncated,
+                    outputName == null ? null : ".aster/tool-output/" + outputName);
+        }
+    }
+
+    private static SafeOutput openSafeOutput(Path workspaceRoot, Path name) throws IOException {
+        try (var openedRoot = Files.newDirectoryStream(workspaceRoot)) {
+            if (!(openedRoot instanceof java.nio.file.SecureDirectoryStream<Path> root)) {
+                if (MacSafeFileChannel.supported()) {
+                    Path outputDirectory = Path.of(".aster", "tool-output");
+                    MacSafeDirectory.ensure(workspaceRoot, outputDirectory);
+                    var channel = MacSafeFileChannel.open(workspaceRoot, outputDirectory.resolve(name), Set.of(
+                            java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE));
+                    return new SafeOutput(java.nio.channels.Channels.newOutputStream(channel), true);
+                }
+                // Do not write artifacts through untrusted workspace paths if
+                // the platform lacks directory-relative, no-follow access.
+                return new SafeOutput(java.io.OutputStream.nullOutputStream(), false);
+            }
+            try { Files.createDirectory(workspaceRoot.resolve(".aster")); }
+            catch (java.nio.file.FileAlreadyExistsException ignored) { }
+            try (var aster = root.newDirectoryStream(Path.of(".aster"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                try (var ignored = aster.newDirectoryStream(Path.of("tool-output"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    // Already present and anchored without following links.
+                } catch (java.nio.file.NoSuchFileException missing) {
+                    Path temporary = Files.createTempDirectory(workspaceRoot, ".aster-output-").getFileName();
+                    try {
+                        try { root.move(temporary, aster, Path.of("tool-output")); }
+                        catch (java.nio.file.FileAlreadyExistsException raced) { /* another process created it */ }
+                    } finally {
+                        try { root.deleteDirectory(temporary); }
+                        catch (java.nio.file.NoSuchFileException ignored) { }
+                    }
+                }
+                try (var output = aster.newDirectoryStream(Path.of("tool-output"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    var channel = output.newByteChannel(name, Set.of(java.nio.file.StandardOpenOption.CREATE_NEW,
+                            java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                    return new SafeOutput(java.nio.channels.Channels.newOutputStream(channel), true);
+                }
             }
         }
-        return new ProcessOutput(output.toString(StandardCharsets.UTF_8), truncated);
     }
 
-    private static void destroyProcess(Process process) {
-        process.descendants().forEach(child -> child.destroyForcibly());
-        process.destroyForcibly();
+    private static Path outputFile(Path workspaceRoot, String workspaceId) {
+        return workspaceRoot.resolve(".aster").resolve("tool-output").resolve(
+                java.util.UUID.randomUUID() + "-" + (workspaceId == null ? "unknown" : workspaceId) + ".log");
+    }
+
+    /*
+     * The bounded output remains in the tool result; the artifact path is only
+     * a local retention reference and is never auto-injected into model context.
+     */
+    private void terminate(Process process) {
+        sandbox.terminate(process);
         try { process.waitFor(2, TimeUnit.SECONDS); }
         catch (InterruptedException exception) { Thread.currentThread().interrupt(); }
     }
@@ -179,7 +258,22 @@ public final class WorkspaceProcessToolProvider implements AutoCloseable {
     }
 
     private WorkspaceProfile profile() {
-        return workspaces == null ? fixedProfile : workspaces.active();
+        if (workspaces == null) return fixedProfile;
+        WorkspaceProfile profile = workspaces.current();
+        WorkspaceMember member = workspaces.membership(profile.id());
+        if (member == null || !member.canWrite()) {
+            throw new IllegalStateException("current user cannot execute workspace processes");
+        }
+        return profile;
+    }
+
+    private void requireWorkspaceWriter() {
+        if (workspaces == null) return;
+        WorkspaceProfile profile = workspaces.current();
+        WorkspaceMember member = workspaces.membership(profile.id());
+        if (member == null || !member.canWrite()) {
+            throw new IllegalStateException("current user cannot execute workspace processes");
+        }
     }
 
     private static void validateTimeout(int value) {
@@ -210,6 +304,42 @@ public final class WorkspaceProcessToolProvider implements AutoCloseable {
         readers.shutdownNow();
     }
 
-    private record ProcessOutput(String text, boolean truncated) {
+    private record ProcessOutput(String text, boolean truncated, String artifactPath) {
+    }
+
+    private record SafeOutput(java.io.OutputStream stream, boolean persisted) implements AutoCloseable {
+        @Override public void close() throws IOException { stream.close(); }
+    }
+
+    private static final class BoundedArtifactOutputStream extends java.io.OutputStream {
+        private final long maxBytes;
+        private final java.io.OutputStream output;
+        private long written;
+        private boolean truncated;
+
+        private BoundedArtifactOutputStream(java.io.OutputStream output, long maxBytes) {
+            this.maxBytes = maxBytes;
+            this.output = output;
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            write(new byte[]{(byte) value}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            int allowed = (int) Math.max(0, Math.min(length, maxBytes - written));
+            if (allowed > 0) {
+                output.write(bytes, offset, allowed);
+                written += allowed;
+            }
+            if (allowed < length) truncated = true;
+        }
+
+        @Override
+        public void close() throws IOException {
+            output.close();
+        }
     }
 }

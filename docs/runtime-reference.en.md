@@ -77,6 +77,8 @@ The Compose database port can be changed via `ASTER_DB_PORT`. To have the backen
 
 MariaDB tables are created and checked by each Store's initialisation code. Docker Compose also runs `docker/mariadb/init/001_schema.sql` on first database creation.
 
+Before upgrading to exact identity comparisons, stop all old and new application instances, take a database backup, and verify it can be restored. Do not perform a rolling upgrade. On startup, each Store migrates tenant, user and memory-scope columns to `utf8mb4_nopad_bin`, which distinguishes case, accents and trailing spaces without rewriting identity values. The DDL may lock tables for a prolonged period. Unsupported collations, insufficient privileges, or customized column definitions cause startup to fail and require administrator intervention. DDL is not transactional across tables: if interrupted, keep the service stopped and resolve the error before retrying. Previous case-insensitive comparisons may already have misattributed identities or data; changing collation cannot recover historical ownership, so manually audit affected users, memberships and data before resuming service. The application remains single-instance only; the database migration lock serializes cooperating new migrations but cannot block an old instance from reading or writing.
+
 ### Master key
 
 When MariaDB persistence is enabled, keep `ASTER_SECRET_KEY` stable. Model API keys and MCP credentials are stored with AES-GCM wrapping; endpoints never echo raw keys. When launching from IDEA without `ASTER_SECRET_KEY`, the application reads a git-ignored `.aster-secret-key` from the project root. For production, set `ASTER_SECRET_KEY` or `ASTER_SECRET_KEY_FILE` explicitly; the master key is never committed to git.
@@ -155,6 +157,14 @@ Adaptive plans can pass `allowDynamicSubAgents: true`. When no existing worker m
 
 Memory endpoints: `GET /api/v1/memories`, `GET /api/v1/memories/search`, `POST /api/v1/memories`, and `DELETE /api/v1/memories/{id}`. Memories are isolated by `namespace + subjectKey`. The current chat auto-retrieves relevant memories with `conversation + conversationId` and injects them into system context. The Memories page in frontend settings supports adding and deleting memories. Set `ASTER_MEMORY_AUTO_EXTRACT_ENABLED=true` to automatically extract a small number of persistent facts/preferences after each chat completion. Suspected keys, passwords, and short-lived task information are filtered out; duplicates are avoided. Extraction failure does not affect chat results.
 
+Workspace memory lives in the workspace root `MEMORY.md`; user memory is separately scoped by tenant and user. The frontend edits bounded character pages with document-version checks. Character pagination streams the file and retains only the requested page, but still scans the entire file (up to 2 MB) for the version hash and total length. Edits still read the whole file. Built-in stores scan event pages for source search, retrieval and model windows, but each oversized event is decoded in full; ordinary conversation search can still load the complete history. Plugin stores must provide a stable conversation generation; default pagination may still load the full stream. Managed workspace edits and recovery share a MariaDB lock, but external editors and sandbox commands do not participate and can conflict. The application as a whole remains single-instance only.
+
+Memory pages containing CRLF are read-only in the frontend to prevent browser textareas from changing line endings; edit those pages externally if needed. Non-UTF-8 memory files are rejected rather than decoded with replacement characters.
+
+Memory reads open the final path without following symbolic links and with nonblocking mode, then verify that the opened descriptor is a regular file. Safe reading currently supports macOS and 64-bit Linux x86-64/ARM64; other platforms fail closed instead of using an unsafe open. Concurrent external in-place writes can still produce an inconsistent streaming snapshot.
+
+After MariaDB retention removes expired conversation content and events, it retains a conversation-ID tombstone without the title or summary so old requests cannot target a new workspace using the same ID. Tombstones consume a small amount of persistent database space; conversation IDs are not automatically reused.
+
 ## Run tracking and recovery
 
 ### Endpoints
@@ -197,7 +207,7 @@ Custom debug tools persist name, description, JSON Schema, fixed return value, a
 
 ### File tools
 
-Workspace file tools are controlled real-execution adapters, off by default. When enabled, `workspace_list_files`, `workspace_read_file`, and `workspace_write_file` are registered. Whether write tools are actually usable depends on the current Workspace Profile's write toggle. A Workspace Profile stores name, directory, enabled/active state, read/write byte limits, process timeout/output caps, and a command allowlist. When MariaDB is enabled, profiles are saved to `aster_workspace_profile`. The Workspace page in settings supports add, edit, activate, disable, and delete. All paths must be within the current profile directory; symlinks and absolute paths are rejected. Each write-tool invocation goes through the existing tool-approval flow:
+Workspace file tools are controlled real-execution adapters, off by default. When enabled, `workspace_list_files`, `workspace_read_file`, and `workspace_write_file` are registered. Whether write tools are actually usable depends on the current Workspace Profile's write toggle and the caller's workspace role. A Workspace Profile stores name, directory, enabled/active state, read/write byte limits, process timeout/output caps, and a command allowlist. When MariaDB is enabled, profiles are saved to `aster_workspace_profile`. Workspaces belong to a tenant; users join them through `aster_workspace_member`, and one user may belong to multiple workspaces. `ASTER_WORKSPACE_ROOT` assigns server-controlled directories; ordinary users cannot point a workspace at an arbitrary host path. All paths must be within the current profile directory; symlinks and absolute paths are rejected. Each write-tool invocation goes through the existing tool-approval flow:
 
 ```bash
 export ASTER_WORKSPACE_TOOLS_ENABLED=true
@@ -209,15 +219,15 @@ export ASTER_WORKSPACE_MAX_WRITE_BYTES=1000000
 
 ### Command execution
 
-To let the agent execute local commands, additionally enable the controlled `workspace_exec` tool. It only runs program names in the current Workspace Profile's command allowlist; arguments are passed directly to the chosen sandbox without shell interpolation. Invocations require human approval by default and are subject to the profile's timeout and output limits. In the default `host` mode, filesystem permissions remain governed by the OS user, so enable only under a dedicated workspace and low-privilege account. For production, enable the Docker sandbox mode, which disables networking inside the container, prevents privilege escalation, and limits memory and CPU:
+To let the agent execute local commands, additionally enable the controlled `workspace_exec` tool. It only runs program names in the current Workspace Profile's command allowlist; arguments are passed directly to the chosen sandbox without shell interpolation. Invocations require human approval by default and are subject to the profile's timeout and output limits. Production defaults to Docker sandboxing with networking disabled, privilege escalation blocked, all capabilities dropped, and limits on memory, CPU, process count, and temporary storage:
 
 ```bash
 export ASTER_WORKSPACE_PROCESS_ENABLED=true
 export ASTER_WORKSPACE_PROCESS_COMMANDS=git,printf
 export ASTER_WORKSPACE_PROCESS_MAX_TIMEOUT_SECONDS=120
 export ASTER_WORKSPACE_PROCESS_MAX_OUTPUT_BYTES=1000000
-export ASTER_WORKSPACE_PROCESS_SANDBOX_ENABLED=true
-export ASTER_WORKSPACE_PROCESS_SANDBOX_IMAGE=debian:stable-slim
+export ASTER_WORKSPACE_PROCESS_SANDBOX_MODE=docker
+export ASTER_WORKSPACE_PROCESS_SANDBOX_IMAGE=debian@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db
 export ASTER_WORKSPACE_PROCESS_SANDBOX_MEMORY=256m
 export ASTER_WORKSPACE_PROCESS_SANDBOX_CPUS=0.5
 export ASTER_WORKSPACE_PROCESS_SANDBOX_READ_ONLY_WORKSPACE=true
@@ -225,19 +235,31 @@ export ASTER_WORKSPACE_PROCESS_SANDBOX_READ_ONLY_WORKSPACE=true
 
 The sandbox workspace allows process writes by default. Set `ASTER_WORKSPACE_PROCESS_SANDBOX_READ_ONLY_WORKSPACE` to `true` to mount `/workspace` read-only inside Docker — suitable for read-only analysis commands. Keep it `false` (default) when writes are needed.
 
+`ASTER_WORKSPACE_MAX_TOTAL_BYTES` checks projected managed writes and periodically monitors workspace use while commands run. It is not a filesystem-enforced hard quota: concurrent, high-speed writes can exceed the threshold between checks. Deployments requiring a strict disk limit need storage-level hard quotas and monitoring.
+
+The workspace root and all its parent directories must be managed by a trusted host administrator and must not be replaceable by tenants or sandbox processes. Path isolation does not protect against an untrusted host process replacing those directories.
+
+File tools do not provide transactions against external writers: patch checks the source before replacement, but an external process can still race the check and replacement. Replacement does not preserve all ACLs, extended attributes, or hard-link relationships. Creating a new patch target or writing a regular file may leave an incomplete file on write failure. Use version control or backups for important data and avoid concurrent editing.
+
 ### Shell execution
 
-`shell_exec` is enabled by default for pipes, redirection, and full `sh -c` syntax. The execution directory must be within the active Workspace Profile, and the workspace must have writes enabled. Every invocation requires approval (except when `FULL_ACCESS` explicitly permits it) and is subject to the workspace timeout and output caps. Disable with `ASTER_SHELL_TOOL_ENABLED=false`. It runs directly in the host process environment and is not equivalent to Docker isolation; use the `workspace_exec` Docker sandbox when strong isolation is needed.
+`shell_exec` is enabled by default for pipes, redirection, and full `sh -c` syntax. Like `workspace_exec`, Git, and LSP, it must use the same `WorkspaceSandbox` and runs in Docker by default. The working directory must be within the current Workspace Profile and both the workspace and current user must be writable. Every invocation requires approval (except when `FULL_ACCESS` explicitly permits it) and is subject to the workspace timeout and output caps. If Docker or the sandbox is unavailable, execution fails closed rather than falling back to the host. Host execution is available only with explicit development-only settings and when authentication is disabled.
+
+Sandbox mounts exclude host submounts inside the workspace, and fail closed if Docker cannot enforce this. Git and LSP inspections always mount the workspace read-only, regardless of its normal write settings, and are unavailable in development host mode. Java diagnostics disable annotation processors; Java and Python compilation output goes to temporary storage. The default sandbox image does not include Git or language toolchains: configure a trusted image containing the desired tools to use those features.
 
 ### Management endpoints
 
-Workspace management: `GET/POST /api/v1/workspaces`, `PATCH/DELETE /api/v1/workspaces/{id}`, and `POST /api/v1/workspaces/{id}/activate`. Workspace tools cannot be executed via HTTP by bypassing agent approval. Plugins and MCP tools continue to share the unified `ToolRegistry`, allowlist, approval, and Run Trace boundaries.
+Workspace management: `GET/POST /api/v1/workspaces`, `PATCH/DELETE /api/v1/workspaces/{id}`, `POST /api/v1/workspaces/{id}/activate`, and membership endpoints `GET/POST /api/v1/workspaces/{id}/members` and `DELETE /api/v1/workspaces/{id}/members/{userId}`. Workspace tools cannot be executed via HTTP by bypassing agent approval. Plugins and MCP tools continue to share the unified `ToolRegistry`, allowlist, approval, and Run Trace boundaries.
 
 ## Context management
 
 ### Window and trimming
 
-The context window is bounded by both `ASTER_MAX_HISTORY_MESSAGES` and `ASTER_MAX_CONTEXT_TOKENS`, trimming oldest-first. Long conversations attempt to generate a rolling summary before each chat turn. Summaries are stored independently on the conversation record and injected temporarily when reading context; original messages are never rewritten.
+The context window is bounded by both `ASTER_MAX_HISTORY_MESSAGES` and `ASTER_MAX_CONTEXT_TOKENS`, trimming oldest-first. Long conversations generate bounded handoff summaries before each chat turn. Summaries are stored independently on the conversation record and injected temporarily when reading context; original messages are never rewritten. After compaction, `context_search` and `context_read` can reopen original messages by index and bounded window.
+
+Summaries are lossy and cannot preserve every detail. Source retrieval requires the original messages to remain within their retention period. If a model has no configured context window or exact tokenizer, the request budget is an estimate with headroom rather than an absolute token guarantee.
+
+For subsequent `context_read` pages, pass the first page's `eventId` as `expectedEventId` to detect a message-index change. The captured sequence boundary excludes later appends but is not a database transaction snapshot; the scan fails and asks for a retry if it detects cleanup gaps.
 
 ### Conversation operation endpoints
 
@@ -249,7 +271,7 @@ The context window is bounded by both `ASTER_MAX_HISTORY_MESSAGES` and `ASTER_MA
 | Message search | `GET /api/v1/conversations/{id}/search?query=...` |
 | Fork conversation | `POST /api/v1/conversations/{id}/fork` |
 
-`GET /api/v1/conversations/{id}/context` shows current message count, estimated token count, and whether trimming occurred. When the summary model is unavailable, the system falls back to the original trimming strategy. A compatible estimate is used by default; providers can supply a more precise implementation via `ModelTokenizer`. Forking copies messages and rolling summaries and generates a new persistent conversation ID.
+`GET /api/v1/conversations/{id}/context` shows current message count, estimated token count, and whether trimming occurred. When the summary model is unavailable, the system falls back to the original trimming strategy. A compatible estimate is used by default; providers can supply a more precise implementation via `ModelTokenizer`. Forking copies messages and summaries and inherits the source workspace ID.
 
 ### Debug tools
 
@@ -281,6 +303,10 @@ Place concrete agent instructions here. When enabled, this is appended to every 
 Skill management: `GET /api/v1/skills`, `PATCH /api/v1/skills/{id}`, and `POST /api/v1/skills/refresh`. The frontend `MCP` and `Skills` pages can also manage them.
 
 The frontend `Skills` page additionally supports installing or updating controlled `skills/<id>/SKILL.md` via `POST /api/v1/skills`, and uninstalling a skill package via `DELETE /api/v1/skills/{id}`. IDs allow only safe directory names; body size is capped at 1 MB. Uninstalling also cleans up the persisted enabled state.
+
+The Skills page supports ZIP preview and import with bounded paths, entry counts and expanded size. Imported skills are disabled until reviewed and enabled; scripts never execute merely because an archive was installed or read. Resources can be read in bounded byte pages via the UI or `skill_read_resource`, up to 2 MB per file. Tenant skills require tenant administrators to manage; workspace skills are managed by workspace owners or administrators and visible only to authorized workspace members. Workspace skill IDs use the `workspace:` prefix and execution uses the workspace pinned to the run. The built-in `create_skill` guidance is read-only; the page can generate a model-assisted draft, but only an explicit save writes it.
+
+Use `/compact` in chat to request manual compaction without waiting for the automatic threshold. It invokes a model and retains source events, subject to configured retention. The server rejects already-active runs, but currently does not provide a global atomic lock preventing a new run from starting concurrently with compaction.
 
 With MariaDB persistence enabled, skill enabled/disabled state is saved to `aster_skill_state`. Skill body text and resources are still read from `ASTER_SKILLS_DIR`. Application restart does not automatically execute remote or local skills; only configuration state is restored.
 

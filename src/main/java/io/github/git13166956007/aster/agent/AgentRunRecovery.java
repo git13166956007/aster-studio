@@ -59,9 +59,17 @@ public final class AgentRunRecovery {
                             request.options().mode(), request.options().systemPrompt(), request.options().maxTurns(),
                             request.options().allowedToolNames(), request.options().skillIds(),
                             request.options().maxToolCalls(), request.options().timeoutSeconds(), request.options().maxDepth());
-                    AgentRunHandle handle = agentLoop.resumeAsync(run.id(), request.prompt(), null, request.history(),
-                            options, AgentRunContext.child(run.parentRunId(), run.kind(), run.conversationId(),
-                                    run.planId(), run.stepId(), run.agentId()));
+                    AgentRunHandle handle;
+                    try {
+                        if (request.principal() != null) {
+                            io.github.git13166956007.aster.security.SecurityContext.set(request.principal());
+                        }
+                        handle = agentLoop.resumeAsync(run.id(), request.prompt(), null, request.history(),
+                                options, AgentRunContext.child(run.parentRunId(), run.kind(), run.conversationId(),
+                                    run.planId(), run.stepId(), run.agentId()).withWorkspaceId(run.workspaceId()));
+                    } finally {
+                        io.github.git13166956007.aster.security.SecurityContext.clear();
+                    }
                     handle.result().whenComplete((result, error) -> {
                         if (subAgents != null) subAgents.releaseCompletedReservations();
                         try { sessions.onRunResult(handle.runId(), result, error); }

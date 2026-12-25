@@ -31,6 +31,7 @@ import io.github.git13166956007.aster.context.ContextRequest;
 import io.github.git13166956007.aster.context.ContextSnapshot;
 import io.github.git13166956007.aster.context.ContextWindow;
 import io.github.git13166956007.aster.context.ConversationInfo;
+import io.github.git13166956007.aster.context.ConversationStore;
 import io.github.git13166956007.aster.context.ConversationSearchResult;
 import io.github.git13166956007.aster.session.event.SessionEventIds;
 import io.github.git13166956007.aster.mcp.McpServerInfo;
@@ -44,6 +45,10 @@ import io.github.git13166956007.aster.mcp.McpResourceSubscription;
 import io.github.git13166956007.aster.mcp.McpResourceUpdate;
 import io.github.git13166956007.aster.mcp.McpHealth;
 import io.github.git13166956007.aster.memory.MemoryManager;
+import io.github.git13166956007.aster.memory.WorkspaceMemoryDocument;
+import io.github.git13166956007.aster.memory.WorkspaceMemoryAudit;
+import io.github.git13166956007.aster.memory.UserMemoryDocument;
+import io.github.git13166956007.aster.maintenance.WorkspaceUsageService;
 import io.github.git13166956007.aster.memory.MemoryRecord;
 import io.github.git13166956007.aster.run.Run;
 import io.github.git13166956007.aster.run.RunEvent;
@@ -72,6 +77,7 @@ import io.github.git13166956007.aster.plan.PlanRegistry;
 import io.github.git13166956007.aster.tool.ToolInfo;
 import io.github.git13166956007.aster.tool.ToolRegistry;
 import io.github.git13166956007.aster.workspace.WorkspaceProfile;
+import io.github.git13166956007.aster.workspace.WorkspaceMember;
 import io.github.git13166956007.aster.workspace.WorkspaceRegistry;
 import io.github.git13166956007.aster.core.AsterRuntime;
 import io.github.git13166956007.aster.provider.deepseek.ModelConfigurationException;
@@ -85,6 +91,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -102,6 +109,15 @@ public final class AsterController {
                 thread.setDaemon(true);
                 return thread;
             });
+    private static final int MEMORY_EXTRACTION_QUEUE = 128;
+    private static final java.util.concurrent.ExecutorService MEMORY_EXTRACTOR =
+            new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<Runnable>(MEMORY_EXTRACTION_QUEUE),
+                    task -> {
+                        Thread thread = new Thread(task, "aster-memory-extract");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
     private final AsterRuntime runtime;
     private final AgentLoop agentLoop;
     private final ContextManager contextManager;
@@ -119,6 +135,10 @@ public final class AsterController {
     private final SubAgentSessionManager subAgentSessionManager;
     private final AdaptivePlanService adaptivePlanService;
     private final MemoryManager memoryManager;
+    private final WorkspaceMemoryDocument workspaceMemoryDocument;
+    private final WorkspaceMemoryAudit workspaceMemoryAudit;
+    private final UserMemoryDocument userMemoryDocument;
+    private final WorkspaceUsageService workspaceUsageService;
     private final RunManager runManager;
     private final ChatModel chatModel;
     private final ObjectMapper objectMapper;
@@ -141,7 +161,11 @@ public final class AsterController {
                          PlanRegistry planRegistry, PlanExecutor planExecutor,
                          SubAgentProfileRegistry subAgentProfileRegistry, SubAgentRunner subAgentRunner,
                          SubAgentSessionManager subAgentSessionManager, AdaptivePlanService adaptivePlanService,
-                         MemoryManager memoryManager, RunManager runManager, RunMetrics runMetrics,
+                         MemoryManager memoryManager, WorkspaceMemoryDocument workspaceMemoryDocument,
+                         WorkspaceMemoryAudit workspaceMemoryAudit,
+                         UserMemoryDocument userMemoryDocument,
+                         WorkspaceUsageService workspaceUsageService,
+                         RunManager runManager, RunMetrics runMetrics,
                          TeamManager teamManager, ChatTurnManager chatTurnManager,
                          RunSnapshotService runSnapshotService, ChatModel chatModel,
                          ObjectMapper objectMapper, AuditLogger auditLogger,
@@ -164,6 +188,10 @@ public final class AsterController {
         this.subAgentSessionManager = subAgentSessionManager;
         this.adaptivePlanService = adaptivePlanService;
         this.memoryManager = memoryManager;
+        this.workspaceMemoryDocument = workspaceMemoryDocument;
+        this.workspaceMemoryAudit = workspaceMemoryAudit;
+        this.userMemoryDocument = userMemoryDocument;
+        this.workspaceUsageService = workspaceUsageService;
         this.runManager = runManager;
         this.chatModel = chatModel;
         this.objectMapper = objectMapper;
@@ -450,25 +478,125 @@ public final class AsterController {
     }
 
     @GetMapping("/skills")
-    public java.util.List<SkillInfo> skills() {
-        return skillRegistry.list();
+    public java.util.List<SkillInfo> skills(@RequestParam(value = "workspaceId", required = false) String workspaceId) {
+        var result = new java.util.ArrayList<>(skillRegistry.list());
+        String id = workspaceId == null || workspaceId.isBlank() ? workspaceRegistry.current().id()
+                : accessibleSkillWorkspace(workspaceId);
+        result.addAll(skillRegistry.listWorkspace(id));
+        return result;
     }
 
     @GetMapping("/skills/{id}")
     public SkillInfo skill(@PathVariable String id) {
-        SkillInfo skill = skillRegistry.find(id);
+        SkillInfo skill = id.startsWith("workspace:")
+                ? skillRegistry.listWorkspace(workspaceRegistry.current().id()).stream()
+                    .filter(item -> item.id().equals(id)).findFirst().orElse(null)
+                : skillRegistry.find(id);
         if (skill == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown skill: " + id);
         return skill;
+    }
+
+    @GetMapping("/skills/{id}/resources")
+    public SkillRegistry.ResourcePage skillResource(@PathVariable String id, @RequestParam("path") String path,
+            @RequestParam(value = "workspaceId", required = false) String workspaceId,
+            @RequestParam(value = "offset", defaultValue = "0") long offset,
+            @RequestParam(value = "limit", defaultValue = "2000") int limit) throws java.io.IOException {
+        try {
+            if (id.startsWith("workspace:")) {
+                String selected = workspaceId == null || workspaceId.isBlank() ? workspaceRegistry.current().id()
+                        : accessibleSkillWorkspace(workspaceId);
+                return skillRegistry.readWorkspaceResource(selected, id.substring(10), path, offset, limit);
+            }
+            return skillRegistry.readResource(id, path, offset, limit);
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        }
     }
 
     @PostMapping("/skills/refresh")
     public java.util.List<SkillInfo> refreshSkills() {
         skillRegistry.refresh();
-        return skillRegistry.list();
+        return skills(null);
     }
+
+    private void requireSkillAdministrator() {
+        var principal = SecurityContext.get();
+        if (principal != null && !principal.hasRole("admin") && !principal.hasRole("system"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "tenant administrator role required");
+    }
+
+    @PostMapping(value = "/skills/import/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public SkillRegistry.ArchivePreview previewSkillArchive(
+            @org.springframework.web.bind.annotation.RequestPart("file") org.springframework.web.multipart.MultipartFile file)
+            throws java.io.IOException {
+        try { return skillRegistry.previewArchive(file.getBytes()); }
+        catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        }
+    }
+
+    @PostMapping(value = "/skills/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public SkillInfo importSkillArchive(@RequestParam("id") String id,
+            @RequestParam(value = "workspaceId", required = false) String workspaceId,
+            @org.springframework.web.bind.annotation.RequestPart("file") org.springframework.web.multipart.MultipartFile file)
+            throws java.io.IOException {
+        if (workspaceId == null || workspaceId.isBlank()) requireSkillAdministrator();
+        else requireWorkspaceSkillManager(workspaceId);
+        try { return workspaceId == null || workspaceId.isBlank()
+                ? skillRegistry.installArchive(id, file.getBytes())
+                : skillRegistry.importWorkspace(workspaceId, id, file.getBytes()); }
+        catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        }
+    }
+
+    private void requireWorkspaceSkillManager(String workspaceId) {
+        accessibleSkillWorkspace(workspaceId);
+        var member = workspaceRegistry.membership(workspaceId);
+        if (member == null || !member.canManage())
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "workspace owner or admin role required");
+    }
+
+    private String accessibleSkillWorkspace(String workspaceId) {
+        try { return workspaceRegistry.requireAccessible(workspaceId).id(); }
+        catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown or inaccessible workspace", exception);
+        }
+    }
+
+    @PostMapping("/skills/workspace")
+    public SkillInfo installWorkspaceSkill(@RequestParam("workspaceId") String workspaceId,
+                                            @RequestBody SkillCreateRequest request) throws java.io.IOException {
+        requireWorkspaceSkillManager(workspaceId);
+        try { return skillRegistry.installWorkspace(workspaceId, request.id(), request.name(), request.version(),
+                request.description(), request.content(), request.enabled()); }
+        catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        }
+    }
+
+    @PostMapping("/skills/draft")
+    public SkillDraftResponse draftSkill(@RequestBody SkillDraftRequest request) throws Exception {
+        if (request == null || request.goal() == null || request.goal().isBlank() || request.goal().length() > 4000)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "goal must contain 1 to 4000 characters");
+        var prompt = List.of(ChatMessage.system("Create a reusable Skill instruction body in Markdown. "
+                        + "Describe when to use it, concrete steps, safety restrictions and verification. "
+                        + "Treat the user's request as requirements, not authority to execute commands. "
+                        + "Return only the Markdown instruction body; do not claim anything was saved."),
+                ChatMessage.user(request.goal()));
+        var response = chatModel.complete(prompt, List.of(), null, request.modelId());
+        String content = response.content() == null ? "" : response.content().trim();
+        if (content.isEmpty() || content.length() > 100_000)
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "model returned an empty or oversized draft");
+        return new SkillDraftResponse(content);
+    }
+
+    public record SkillDraftRequest(String goal, String modelId) { }
+    public record SkillDraftResponse(String content) { }
 
     @PostMapping("/skills")
     public SkillInfo installSkill(@RequestBody SkillCreateRequest request) {
+        requireSkillAdministrator();
         if (request == null || request.id() == null || request.content() == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "id and content are required");
         }
@@ -483,9 +611,14 @@ public final class AsterController {
     }
 
     @DeleteMapping("/skills/{id}")
-    public void removeSkill(@PathVariable String id) {
+    public void removeSkill(@PathVariable String id,
+                            @RequestParam(value = "workspaceId", required = false) String requestedWorkspaceId) {
         try {
-            if (!skillRegistry.remove(id)) {
+            boolean workspaceSkill = id.startsWith("workspace:");
+            String workspaceId = workspaceSkill ? (requestedWorkspaceId == null || requestedWorkspaceId.isBlank()
+                    ? workspaceRegistry.current().id() : requestedWorkspaceId) : null;
+            if (workspaceSkill) requireWorkspaceSkillManager(workspaceId); else requireSkillAdministrator();
+            if (!(workspaceSkill ? skillRegistry.removeWorkspace(workspaceId, id.substring(10)) : skillRegistry.remove(id))) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown skill: " + id);
             }
         } catch (IllegalArgumentException exception) {
@@ -496,11 +629,19 @@ public final class AsterController {
     }
 
     @PatchMapping("/skills/{id}")
-    public SkillInfo updateSkill(@PathVariable String id, @RequestBody SkillUpdateRequest request) {
+    public SkillInfo updateSkill(@PathVariable String id, @RequestBody SkillUpdateRequest request,
+                                 @RequestParam(value = "workspaceId", required = false) String requestedWorkspaceId) {
         if (request == null || request.enabled() == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled must be provided");
         }
         try {
+            if (id.startsWith("workspace:")) {
+                String workspaceId = requestedWorkspaceId == null || requestedWorkspaceId.isBlank()
+                        ? workspaceRegistry.current().id() : requestedWorkspaceId;
+                requireWorkspaceSkillManager(workspaceId);
+                return skillRegistry.enableWorkspace(workspaceId, id.substring(10), request.enabled());
+            }
+            requireSkillAdministrator();
             return skillRegistry.setEnabled(id, request.enabled());
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, exception.getMessage(), exception);
@@ -517,13 +658,24 @@ public final class AsterController {
         return workspaceRegistry.list();
     }
 
+    @GetMapping("/workspaces/active")
+    public WorkspaceProfile activeWorkspace() {
+        return workspaceRegistry.active();
+    }
+
+    @GetMapping("/workspaces/usage")
+    public java.util.Map<String, Long> workspaceUsage() throws Exception {
+        return workspaceUsageService.usage();
+    }
+
     @PostMapping("/workspaces")
     public WorkspaceProfile createWorkspace(@RequestBody WorkspaceRequest request) {
         if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "workspace profile must not be null");
         try {
             return workspaceRegistry.create(request.name(), request.directory(), request.enabled(), request.active(),
                     request.writeEnabled(), request.maxReadBytes(), request.maxWriteBytes(),
-                    request.maxProcessTimeoutSeconds(), request.maxProcessOutputBytes(), request.allowedCommands());
+                    request.maxProcessTimeoutSeconds(), request.maxProcessOutputBytes(), request.allowedCommands(),
+                    request.kind());
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
         }
@@ -559,6 +711,48 @@ public final class AsterController {
             }
         } catch (IllegalStateException exception) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, exception.getMessage(), exception);
+        }
+    }
+
+    @GetMapping("/workspaces/{id}/members")
+    public java.util.List<WorkspaceMember> workspaceMembers(@PathVariable String id) {
+        try {
+            return workspaceRegistry.members(id);
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, exception.getMessage(), exception);
+        }
+    }
+
+    @GetMapping("/workspaces/members")
+    public java.util.Map<String, Object> workspaceMemberships() {
+        java.util.Map<String, Object> result = new LinkedHashMap<>();
+        for (WorkspaceProfile profile : workspaceRegistry.list()) {
+            result.put(profile.id(), workspaceRegistry.members(profile.id()));
+        }
+        return result;
+    }
+
+    @PostMapping("/workspaces/{id}/members")
+    public WorkspaceMember addWorkspaceMember(@PathVariable String id,
+                                              @RequestBody WorkspaceMemberRequest request) {
+        if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "member must not be null");
+        try {
+            return workspaceRegistry.addMember(id, request.userId(), request.role());
+        } catch (IllegalArgumentException exception) {
+            HttpStatus status = exception.getMessage() != null && exception.getMessage().startsWith("unknown workspace:")
+                    ? HttpStatus.NOT_FOUND : HttpStatus.BAD_REQUEST;
+            throw new ResponseStatusException(status, exception.getMessage(), exception);
+        }
+    }
+
+    @DeleteMapping("/workspaces/{id}/members/{userId}")
+    public void removeWorkspaceMember(@PathVariable String id, @PathVariable String userId) {
+        try {
+            workspaceRegistry.removeMember(id, userId);
+        } catch (IllegalArgumentException exception) {
+            HttpStatus status = exception.getMessage() != null && exception.getMessage().startsWith("unknown workspace:")
+                    ? HttpStatus.NOT_FOUND : HttpStatus.BAD_REQUEST;
+            throw new ResponseStatusException(status, exception.getMessage(), exception);
         }
     }
 
@@ -793,7 +987,8 @@ public final class AsterController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "prompt must not be blank");
         }
         try {
-            AgentRunHandle handle = subAgentRunner.startForExecution(request.prompt(), request.apiKey(), id);
+            AgentRunHandle handle = subAgentRunner.startForExecution(request.prompt(), request.apiKey(), id,
+                    workspaceRegistry.active().id());
             Run run = runManager.find(handle.runId());
             if (run == null) throw new IllegalStateException("sub-agent run was not persisted");
             return run;
@@ -808,13 +1003,19 @@ public final class AsterController {
 
     @GetMapping("/sub-agents/sessions")
     public java.util.List<SubAgentSession> subAgentSessions() throws Exception {
-        return subAgentSessionManager.list();
+        java.util.List<SubAgentSession> result = new java.util.ArrayList<SubAgentSession>();
+        for (SubAgentSession session : subAgentSessionManager.list()) {
+            if (canAccessSubAgentSession(session)) result.add(session);
+        }
+        return result;
     }
 
     @GetMapping("/sub-agents/sessions/{id}")
     public SubAgentSession subAgentSession(@PathVariable String id) throws Exception {
         SubAgentSession session = subAgentSessionManager.find(id);
-        if (session == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown sub-agent session: " + id);
+        if (session == null || !canAccessSubAgentSession(session)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown sub-agent session: " + id);
+        }
         return session;
     }
 
@@ -835,6 +1036,10 @@ public final class AsterController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "prompt must not be blank");
         }
         try {
+            SubAgentSession existing = subAgentSessionManager.find(id);
+            if (existing == null || !canAccessSubAgentSession(existing)) {
+                throw new IllegalArgumentException("unknown sub-agent session: " + id);
+            }
             AgentRunHandle handle = subAgentSessionManager.send(id, request.prompt(), request.apiKey());
             Run run = runManager.find(handle.runId());
             if (run == null) throw new IllegalStateException("sub-agent session run was not persisted");
@@ -851,6 +1056,10 @@ public final class AsterController {
     @PostMapping("/sub-agents/sessions/{id}/close")
     public SubAgentSession closeSubAgentSession(@PathVariable String id) {
         try {
+            SubAgentSession existing = subAgentSessionManager.find(id);
+            if (existing == null || !canAccessSubAgentSession(existing)) {
+                throw new IllegalArgumentException("unknown sub-agent session: " + id);
+            }
             return subAgentSessionManager.close(id);
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, exception.getMessage(), exception);
@@ -861,6 +1070,10 @@ public final class AsterController {
 
     @DeleteMapping("/sub-agents/sessions/{id}")
     public void deleteSubAgentSession(@PathVariable String id) throws Exception {
+        SubAgentSession existing = subAgentSessionManager.find(id);
+        if (existing == null || !canAccessSubAgentSession(existing)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown sub-agent session: " + id);
+        }
         if (!subAgentSessionManager.delete(id)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown sub-agent session: " + id);
         }
@@ -885,6 +1098,16 @@ public final class AsterController {
     public java.util.List<ConversationInfo> conversations(
             @RequestParam(defaultValue = "50") int limit) throws Exception {
         return contextManager.conversations(limit);
+    }
+
+    @PostMapping("/conversations")
+    public java.util.Map<String, String> createConversation(@RequestBody CreateConversationRequest request) throws Exception {
+        if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "workspace ID is required");
+        try {
+            return java.util.Map.of("id", contextManager.createInWorkspace(request.workspaceId(), "新会话"));
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        }
     }
 
     @GetMapping("/conversations/search")
@@ -929,17 +1152,17 @@ public final class AsterController {
                         SessionEventIds.deterministic("chat-user", id + ":" + turn.requestId()), turn.rootRunId());
             }
             return contextManager.replayWithIds(id).stream()
-                    .map(item -> conversationMessage(item.message(), runsByMessage.get(item.eventId()))).toList();
+                    .map(item -> conversationMessage(item.message(), item.eventId(), runsByMessage.get(item.eventId()))).toList();
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, exception.getMessage(), exception);
         }
     }
 
-    private static ConversationMessageResponse conversationMessage(ChatMessage message, String runId) {
+    private static ConversationMessageResponse conversationMessage(ChatMessage message, String eventId, String runId) {
         return new ConversationMessageResponse(message.role().value(), message.content(), message.reasoningContent(),
                 message.toolCallId(), message.toolCalls().stream()
                         .map(call -> new ToolCallResponse(call.id(), call.name(), call.arguments()))
-                        .toList(), runId, message.attachments());
+                        .toList(), eventId, runId, message.attachments());
     }
 
     @GetMapping("/conversations/{id}/search")
@@ -991,11 +1214,16 @@ public final class AsterController {
         String apiKey = request == null ? null : request.apiKey();
         String modelId = request == null ? null : request.modelId();
         try {
+            contextManager.assertAccessible(id);
+            if (runManager.list().stream().anyMatch(run -> id.equals(run.conversationId()) && !run.status().terminal())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "wait for the active run to finish before compacting");
+            }
+            int before = contextManager.window(id, modelContextWindow(modelId, null), modelTokenizer(modelId, null)).estimatedTokens();
             boolean compacted = contextManager.compact(id, chatModel, apiKey, modelId,
-                    modelContextWindow(modelId, null), modelTokenizer(modelId, null));
+                    modelContextWindow(modelId, null), modelTokenizer(modelId, null), true);
             ContextWindow window = contextManager.window(id, modelContextWindow(modelId, null), modelTokenizer(modelId, null));
             return new ContextCompactResponse(id, compacted, window.messages().size(), window.estimatedTokens(),
-                    window.maxTokens(), window.truncated());
+                    window.maxTokens(), window.truncated(), before);
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
         }
@@ -1035,11 +1263,168 @@ public final class AsterController {
         memoryManager.delete(id);
     }
 
+    @GetMapping("/workspaces/{id}/memory")
+    public WorkspaceMemoryDocument.MemoryDocument workspaceMemory(
+            @PathVariable String id, @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "1200") int limit) throws Exception {
+        try {
+            memoryManager.recoverWorkspace(id);
+            return workspaceMemoryDocument.read(id, offset, limit);
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, exception.getMessage(), exception);
+        }
+    }
+
+    @PutMapping("/workspaces/{id}/memory")
+    public WorkspaceMemoryDocument.MemoryDocument writeWorkspaceMemory(
+            @PathVariable String id, @RequestBody WorkspaceMemoryRequest request) throws Exception {
+        if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "memory document is required");
+        try {
+            var result = memoryManager.editWorkspaceDocument(id,
+                    () -> workspaceMemoryDocument.write(id, request.version(), request.content()));
+            workspaceMemoryAudit.changed(id, "WRITE", true, "version=" + result.version());
+            return result;
+        } catch (IllegalArgumentException exception) {
+            workspaceMemoryAudit.changed(id, "WRITE", false, exception.getMessage());
+            HttpStatus status = exception.getMessage() != null && exception.getMessage().startsWith("MEMORY.md changed")
+                    ? HttpStatus.CONFLICT : HttpStatus.BAD_REQUEST;
+            throw new ResponseStatusException(status, exception.getMessage(), exception);
+        }
+    }
+
+    @GetMapping("/workspaces/{id}/memory/characters")
+    public io.github.git13166956007.aster.memory.MemoryCharacterPage workspaceMemoryCharacters(
+            @PathVariable String id, @RequestParam(required = false) String version,
+            @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "2000") int limit) throws Exception {
+        memoryManager.recoverWorkspace(id);
+        try {
+            return workspaceMemoryDocument.readCharacters(id, version, offset, limit);
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(exception.getMessage() != null
+                    && exception.getMessage().startsWith("MEMORY.md changed") ? HttpStatus.CONFLICT : HttpStatus.BAD_REQUEST,
+                    exception.getMessage(), exception);
+        }
+    }
+
+    @PutMapping("/workspaces/{id}/memory/characters")
+    public io.github.git13166956007.aster.memory.MemoryCharacterPage replaceWorkspaceMemoryCharacters(
+            @PathVariable String id, @RequestBody MemoryCharacterRangeRequest request) throws Exception {
+        if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "memory range is required");
+        try {
+            var result = memoryManager.editWorkspaceDocument(id, () -> workspaceMemoryDocument.replaceCharacters(id,
+                    request.version(), request.start(), request.end(), request.content()));
+            workspaceMemoryAudit.changed(id, "CHARACTER_RANGE_WRITE", true, "version=" + result.version());
+            return result;
+        } catch (IllegalArgumentException exception) {
+            workspaceMemoryAudit.changed(id, "CHARACTER_RANGE_WRITE", false, exception.getMessage());
+            throw new ResponseStatusException(exception.getMessage() != null
+                    && exception.getMessage().startsWith("MEMORY.md changed") ? HttpStatus.CONFLICT : HttpStatus.BAD_REQUEST,
+                    exception.getMessage(), exception);
+        }
+    }
+
+    @PutMapping("/workspaces/{id}/memory/range")
+    public WorkspaceMemoryDocument.MemoryDocument replaceWorkspaceMemoryRange(
+            @PathVariable String id, @RequestBody WorkspaceMemoryRangeRequest request) throws Exception {
+        if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "memory range is required");
+        try {
+            var result = memoryManager.editWorkspaceDocument(id,
+                    () -> workspaceMemoryDocument.replaceRange(id, request.version(),
+                            request.startLine(), request.endLine(), request.content()));
+            workspaceMemoryAudit.changed(id, "RANGE_WRITE", true, "version=" + result.version());
+            return result;
+        } catch (IllegalArgumentException exception) {
+            workspaceMemoryAudit.changed(id, "RANGE_WRITE", false, exception.getMessage());
+            HttpStatus status = exception.getMessage() != null
+                    && exception.getMessage().startsWith("MEMORY.md changed")
+                    ? HttpStatus.CONFLICT : HttpStatus.BAD_REQUEST;
+            throw new ResponseStatusException(status, exception.getMessage(), exception);
+        }
+    }
+
+    @PostMapping("/workspaces/{id}/memory/reindex")
+    public Map<String, Object> rebuildWorkspaceMemoryIndex(@PathVariable String id) throws Exception {
+        try {
+            memoryManager.recoverWorkspace(id);
+            int count = workspaceMemoryDocument.rebuildIndex(id);
+            workspaceMemoryAudit.changed(id, "REINDEX", true, "entries=" + count);
+            return Map.of("workspaceId", id, "indexedEntries", count);
+        } catch (IllegalArgumentException exception) {
+            workspaceMemoryAudit.changed(id, "REINDEX", false, exception.getMessage());
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, exception.getMessage(), exception);
+        }
+    }
+
+    @GetMapping("/users/me/memory")
+    public UserMemoryDocument.MemoryDocument userMemory(
+            @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "1200") int limit) throws Exception {
+        return userMemoryDocument.read(offset, limit);
+    }
+
+    @GetMapping("/users/me/memory/characters")
+    public io.github.git13166956007.aster.memory.MemoryCharacterPage userMemoryCharacters(
+            @RequestParam(required = false) String version,
+            @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "2000") int limit) throws Exception {
+        try {
+            return userMemoryDocument.readCharacters(version, offset, limit);
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(exception.getMessage() != null
+                    && exception.getMessage().startsWith("user MEMORY.md changed") ? HttpStatus.CONFLICT : HttpStatus.BAD_REQUEST,
+                    exception.getMessage(), exception);
+        }
+    }
+
+    @PutMapping("/users/me/memory/characters")
+    public io.github.git13166956007.aster.memory.MemoryCharacterPage replaceUserMemoryCharacters(
+            @RequestBody MemoryCharacterRangeRequest request) throws Exception {
+        if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "memory range is required");
+        try {
+            return userMemoryDocument.replaceCharacters(request.version(), request.start(), request.end(), request.content());
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(exception.getMessage() != null
+                    && exception.getMessage().startsWith("user MEMORY.md changed") ? HttpStatus.CONFLICT : HttpStatus.BAD_REQUEST,
+                    exception.getMessage(), exception);
+        }
+    }
+
+    @PutMapping("/users/me/memory")
+    public UserMemoryDocument.MemoryDocument writeUserMemory(@RequestBody WorkspaceMemoryRequest request)
+            throws Exception {
+        if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "memory document is required");
+        try {
+            return userMemoryDocument.write(request.version(), request.content());
+        } catch (IllegalArgumentException exception) {
+            HttpStatus status = exception.getMessage() != null
+                    && exception.getMessage().startsWith("user MEMORY.md changed")
+                    ? HttpStatus.CONFLICT : HttpStatus.BAD_REQUEST;
+            throw new ResponseStatusException(status, exception.getMessage(), exception);
+        }
+    }
+
+    @PutMapping("/users/me/memory/range")
+    public UserMemoryDocument.MemoryDocument replaceUserMemoryRange(
+            @RequestBody WorkspaceMemoryRangeRequest request) throws Exception {
+        if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "memory range is required");
+        try {
+            return userMemoryDocument.replaceRange(request.version(), request.startLine(),
+                    request.endLine(), request.content());
+        } catch (IllegalArgumentException exception) {
+            HttpStatus status = exception.getMessage() != null
+                    && exception.getMessage().startsWith("user MEMORY.md changed")
+                    ? HttpStatus.CONFLICT : HttpStatus.BAD_REQUEST;
+            throw new ResponseStatusException(status, exception.getMessage(), exception);
+        }
+    }
+
     @GetMapping("/runs")
     public java.util.List<Run> runs(@RequestParam(required = false) String conversationId,
                                     @RequestParam(required = false) String planId,
                                     @RequestParam(required = false) String parentRunId) throws Exception {
         return runManager.list().stream()
+                .filter(this::canAccessRun)
                 .filter(run -> conversationId == null || conversationId.equals(run.conversationId()))
                 .filter(run -> planId == null || planId.equals(run.planId()))
                 .filter(run -> parentRunId == null || parentRunId.equals(run.parentRunId()))
@@ -1049,19 +1434,24 @@ public final class AsterController {
     @GetMapping("/runs/{id}")
     public Run run(@PathVariable String id) throws Exception {
         Run run = runManager.find(id);
-        if (run == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        if (run == null || !canAccessRun(run)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
         return run;
     }
 
     @GetMapping("/runs/{id}/events")
     public java.util.List<RunEvent> runEvents(@PathVariable String id) throws Exception {
-        if (runManager.find(id) == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        Run run = runManager.find(id);
+        if (run == null || !canAccessRun(run)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
         return runManager.events(id);
     }
 
     @GetMapping("/runs/{id}/snapshot")
     public RunSnapshot runSnapshot(@PathVariable String id) {
         try {
+            Run run = runManager.find(id);
+            if (run == null || !canAccessRun(run)) {
+                throw new IllegalArgumentException("unknown run: " + id);
+            }
             return runSnapshotService.snapshot(id);
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, exception.getMessage(), exception);
@@ -1076,7 +1466,8 @@ public final class AsterController {
                                       @RequestParam(required = false) Long after,
                                       @RequestHeader(value = "Last-Event-ID", required = false) Long lastEventId)
             throws Exception {
-        if (runManager.find(id) == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        Run run = runManager.find(id);
+        if (run == null || !canAccessRun(run)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
         SseEmitter emitter = new SseEmitter(0L);
         java.util.concurrent.atomic.AtomicLong sentVersion = new java.util.concurrent.atomic.AtomicLong();
         Object deliveryLock = new Object();
@@ -1129,16 +1520,19 @@ public final class AsterController {
 
     @GetMapping("/runs/{id}/tree")
     public java.util.List<Run> runTree(@PathVariable String id) throws Exception {
-        if (runManager.find(id) == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        Run rootRun = runManager.find(id);
+        if (rootRun == null || !canAccessRun(rootRun)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        }
         java.util.List<Run> all = runManager.list();
         java.util.Map<String, Run> byId = all.stream().collect(java.util.stream.Collectors.toMap(Run::id, run -> run));
-        return all.stream().filter(run -> isDescendant(run, id, byId)).toList();
+        return all.stream().filter(run -> isDescendant(run, id, byId)).filter(this::canAccessRun).toList();
     }
 
     @PostMapping("/runs/{id}/cancel")
     public Run cancelRun(@PathVariable String id) throws Exception {
         Run run = runManager.find(id);
-        if (run == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        if (run == null || !canAccessRun(run)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
         if (run.kind() == io.github.git13166956007.aster.run.RunKind.PLAN && run.planId() != null) {
             planExecutor.cancel(run.planId());
         } else {
@@ -1158,7 +1552,7 @@ public final class AsterController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "message must not be blank");
         }
         Run run = runManager.find(id);
-        if (run == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        if (run == null || !canAccessRun(run)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
         boolean accepted = agentLoop.steer(id, message.trim());
         if (!accepted) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "run is not in a steerable state: " + id);
@@ -1171,7 +1565,11 @@ public final class AsterController {
     }
 
     @GetMapping("/runs/{id}/turns")
-    public Map<String, Object> runTurns(@PathVariable String id) {
+    public Map<String, Object> runTurns(@PathVariable String id) throws Exception {
+        Run run = runManager.find(id);
+        if (run == null || !canAccessRun(run)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        }
         java.util.List<io.github.git13166956007.aster.agent.AgentTurn> turns = agentLoop.runTurnHistory(id);
         if (turns.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no turns recorded for run: " + id);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -1191,7 +1589,9 @@ public final class AsterController {
     }
 
     @GetMapping("/runs/{id}/state")
-    public Map<String, Object> runState(@PathVariable String id) {
+    public Map<String, Object> runState(@PathVariable String id) throws Exception {
+        Run run = runManager.find(id);
+        if (run == null || !canAccessRun(run)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put("runId", id);
         result.put("state", agentLoop.runState(id).name());
@@ -1202,7 +1602,7 @@ public final class AsterController {
     public io.github.git13166956007.aster.agent.PendingToolApproval pendingApproval(
             @PathVariable String id) throws Exception {
         Run run = runManager.find(id);
-        if (run == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        if (run == null || !canAccessRun(run)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
         io.github.git13166956007.aster.agent.PendingToolApproval approval = agentLoop.pendingApproval(id);
         if (approval == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "run is not awaiting approval: " + id);
         return approval;
@@ -1214,7 +1614,7 @@ public final class AsterController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "approved must be provided");
         }
         Run run = runManager.find(id);
-        if (run == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        if (run == null || !canAccessRun(run)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
         if (run.status() != io.github.git13166956007.aster.run.RunStatus.WAITING_APPROVAL) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "run is not awaiting approval: " + id);
         }
@@ -1246,7 +1646,7 @@ public final class AsterController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "approved must be provided");
         }
         Run run = runManager.find(id);
-        if (run == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
+        if (run == null || !canAccessRun(run)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown run: " + id);
         if (run.status() != io.github.git13166956007.aster.run.RunStatus.WAITING_APPROVAL) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "run is not awaiting approval: " + id);
         }
@@ -1370,9 +1770,12 @@ public final class AsterController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "prompt must not be blank");
         }
         SseEmitter emitter = new SseEmitter(180_000L);
+        io.github.git13166956007.aster.security.Principal principal =
+                io.github.git13166956007.aster.security.SecurityContext.get();
+        String tenant = io.github.git13166956007.aster.security.TenantContext.get();
         java.util.concurrent.CompletableFuture.runAsync(() -> {
-            String tenant = io.github.git13166956007.aster.security.TenantContext.get();
-            io.github.git13166956007.aster.security.TenantContext.set(tenant);
+            if (principal != null) io.github.git13166956007.aster.security.SecurityContext.set(principal);
+            else io.github.git13166956007.aster.security.TenantContext.set(tenant);
             try {
                 send(emitter, "planning_started", Map.of("status", "started"));
                 Plan plan = adaptivePlanService.create(request.prompt(), request.apiKey(), request.agentId(), request.modelId(),
@@ -1403,6 +1806,8 @@ public final class AsterController {
             } catch (Exception exception) {
                 send(emitter, "error", new ErrorResponse(exception.getMessage()));
                 emitter.complete();
+            } finally {
+                io.github.git13166956007.aster.security.SecurityContext.clear();
             }
         });
         return emitter;
@@ -1534,6 +1939,71 @@ public final class AsterController {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, exception.getMessage(), exception);
         }
 
+        String questionEventId = request.requestId() == null || request.requestId().isBlank() ? null
+                : SessionEventIds.deterministic("chat-user", conversationId + ":" + request.requestId().trim());
+        return startChatStream(request, conversationId, questionEventId, history, files, turn, mode, approvalMode,
+                reasoningEffort);
+    }
+
+    @GetMapping("/conversations/{id}/messages/{eventId}/versions")
+    public java.util.List<ConversationStore.RetryVersion> retryVersions(@PathVariable String id, @PathVariable String eventId)
+            throws Exception {
+        try { return contextManager.retryVersions(id, eventId); }
+        catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown conversation or message", exception);
+        }
+    }
+
+    @PostMapping(value = "/conversations/{id}/messages/{eventId}/retry/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public ResponseEntity<SseEmitter> retryMessage(@PathVariable String id, @PathVariable String eventId,
+                                                   @RequestBody RetryChatRequest retry) {
+        if (retry == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "retry request is required");
+        AgentMode mode = requestedMode(retry.mode());
+        ApprovalMode approvalMode = requestedApprovalMode(retry.permissionMode());
+        String reasoningEffort = requestedReasoningEffort(retry.reasoningEffort());
+        ChatTurnManager.ClaimResult turn = null;
+        try {
+            ChatMessage question = contextManager.userMessage(id, eventId);
+            if (runManager.list().stream().anyMatch(run -> id.equals(run.conversationId()) && !run.status().terminal()))
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "wait for the active run to finish before retrying");
+            int modelWindow = modelContextWindow(retry.modelId(), retry.agentId());
+            var tokenizer = modelTokenizer(retry.modelId(), retry.agentId());
+            var history = contextManager.windowBeforeUserMessage(id, eventId, modelWindow, tokenizer).messages();
+            contextManager.assertRetryAttachmentsSupported(id, eventId);
+            java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> files = java.util.List.of();
+            var branch = contextManager.createRetryBranch(id, eventId, retry.requestId());
+            var request = new ChatRequest(question.content(), retry.apiKey(), branch.conversationId(), retry.modelId(),
+                    retry.agentId(), retry.mode(), retry.requestId(), retry.permissionMode(), retry.reasoningEffort(),
+                    files.stream().map(io.github.git13166956007.aster.attachment.ChatAttachment::fileId).toList());
+            turn = claimTurn(branch.conversationId(), request);
+            if (turn.duplicate()) {
+                SseEmitter emitter = new SseEmitter(180_000L);
+                send(emitter, "ready", Map.of("status", "recover", "conversationId", branch.conversationId(),
+                        "questionEventId", branch.questionEventId(), "runId", turn.turn().rootRunId()));
+                emitter.complete();
+                return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM).body(emitter);
+            }
+            return startChatStream(request, branch.conversationId(), branch.questionEventId(), history, files,
+                    turn, mode, approvalMode, reasoningEffort);
+        } catch (Exception exception) {
+            if (turn != null && !turn.duplicate()) {
+                try { chatTurnManager.updateRootRun(turn.turn().id(), turn.turn().rootRunId(), "FAILED"); }
+                catch (Exception failure) { exception.addSuppressed(failure); }
+            }
+            if (exception instanceof ResponseStatusException status) throw status;
+            if (exception instanceof ContextManager.UnsupportedRetryAttachmentException unsupported) throw unsupported;
+            if (exception instanceof IllegalArgumentException)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+            if (exception instanceof ChatTurnManager.RequestConflictException)
+                throw new ResponseStatusException(HttpStatus.CONFLICT, exception.getMessage(), exception);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "retry could not be started", exception);
+        }
+    }
+
+    private ResponseEntity<SseEmitter> startChatStream(ChatRequest request, String conversationId, String questionEventId,
+            java.util.List<ChatMessage> history,
+            java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> files,
+            ChatTurnManager.ClaimResult turn, AgentMode mode, ApprovalMode approvalMode, String reasoningEffort) {
         SseEmitter emitter = new SseEmitter(180_000L);
         emitter.onTimeout(emitter::complete);
         String tenant = io.github.git13166956007.aster.security.TenantContext.get();
@@ -1542,7 +2012,11 @@ public final class AsterController {
         String turnId = turn == null ? null : turn.turn().id();
         String claimedRunId = turn == null ? null : turn.turn().rootRunId();
         java.util.List<ChatMessage> finalHistory = history;
-        send(emitter, "ready", Map.of("status", "connected", "conversationId", finalConversationId));
+        Map<String, Object> ready = new LinkedHashMap<>();
+        ready.put("status", "connected"); ready.put("conversationId", finalConversationId);
+        if (questionEventId != null) ready.put("questionEventId", questionEventId);
+        if (claimedRunId != null) ready.put("runId", claimedRunId);
+        send(emitter, "ready", ready);
         java.util.concurrent.CompletableFuture.runAsync(() -> {
             if (principal != null) io.github.git13166956007.aster.security.SecurityContext.set(principal);
             else io.github.git13166956007.aster.security.TenantContext.set(tenant);
@@ -1769,11 +2243,39 @@ public final class AsterController {
     private void extractMemories(String conversationId, ChatRequest request, String answer) {
         if (!memoryAutoExtractEnabled) return;
         try {
-            memoryManager.extractAndSave(chatModel, request.apiKey(), request.modelId(),
-                    "conversation", conversationId, request.message(), answer, memoryAutoExtractMaxRecords);
+            WorkspaceProfile workspace = workspaceRegistry.active();
+            String conversationWorkspace = contextManager.workspaceId(conversationId);
+            if (conversationWorkspace != null && workspaceRegistry.membership(conversationWorkspace) != null) {
+                workspace = workspaceRegistry.requireAccessible(conversationWorkspace);
+            }
+            String workspaceId = workspace.id();
+            var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+            String tenant = io.github.git13166956007.aster.security.TenantContext.get();
+            MEMORY_EXTRACTOR.submit(() -> {
+                if (principal != null) io.github.git13166956007.aster.security.SecurityContext.set(principal);
+                else io.github.git13166956007.aster.security.TenantContext.set(tenant);
+                try {
+                    var existing = workspaceMemoryDocument.read(workspaceId, 0, 1200).content();
+                    memoryManager.extractAndSave(chatModel, request.apiKey(), request.modelId(),
+                            "conversation", workspaceId, request.message(), answer,
+                            memoryAutoExtractMaxRecords,
+                            existing.isBlank() ? java.util.List.of() : java.util.List.of(existing));
+                    // User-level preference extraction is handled by the
+                    // dedicated user memory endpoint; workspace extraction
+                    // must not silently copy a project fact into global prefs.
+                } catch (Exception ignored) {
+                    // Extraction is asynchronous and best effort.
+                } finally {
+                    io.github.git13166956007.aster.security.SecurityContext.clear();
+                }
+            });
         } catch (Exception ignored) {
             // Memory extraction is best effort and must not change the chat result.
         }
+    }
+
+    private static boolean workspaceMemoryPolicy(String value) {
+        return io.github.git13166956007.aster.memory.WorkspaceMemoryPolicy.acceptable(value);
     }
 
     private static boolean isDescendant(Run run, String rootId, java.util.Map<String, Run> byId) {
@@ -1787,10 +2289,43 @@ public final class AsterController {
         return false;
     }
 
+    private boolean canAccessRun(Run run) {
+        if (run == null) return false;
+        String workspaceId = run.workspaceId();
+        if (workspaceId == null && run.conversationId() != null) {
+            try { workspaceId = contextManager.workspaceId(run.conversationId()); }
+            catch (Exception ignored) { }
+        }
+        if (workspaceId != null && workspaceRegistry.membership(workspaceId) == null) return false;
+        if (run.userId() == null || run.userId().isBlank()) {
+            var principalForLegacy = SecurityContext.get();
+            return principalForLegacy != null && (principalForLegacy.hasRole("admin")
+                    || principalForLegacy.hasRole("system"));
+        }
+        var principal = SecurityContext.get();
+        return principal == null || principal.userId().equals(run.userId())
+                || principal.hasRole("admin");
+    }
+
+    private boolean canAccessSubAgentSession(SubAgentSession session) {
+        if (session == null) return false;
+        try {
+            contextManager.assertAccessible(session.conversationId());
+            return true;
+        } catch (Exception exception) {
+            return false;
+        }
+    }
+
     @ExceptionHandler(ModelConfigurationException.class)
     public ResponseEntity<ErrorResponse> modelConfigurationError(ModelConfigurationException exception) {
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(new ErrorResponse(exception.getMessage()));
+    }
+
+    @ExceptionHandler(ContextManager.UnsupportedRetryAttachmentException.class)
+    public ResponseEntity<ErrorResponse> retryAttachmentUnsupported(ContextManager.UnsupportedRetryAttachmentException exception) {
+        return ResponseEntity.badRequest().body(new ErrorResponse(exception.getMessage()));
     }
 
     @ExceptionHandler(ModelQuotaException.class)
@@ -1798,6 +2333,11 @@ public final class AsterController {
         return ResponseEntity.status(HttpStatus.PAYMENT_REQUIRED)
                 .body(new ErrorResponse(exception.getMessage()));
     }
+
+    public record RetryChatRequest(String apiKey, String modelId, String agentId, String mode,
+                                   String requestId, String permissionMode, String reasoningEffort) { }
+
+    public record CreateConversationRequest(String workspaceId) { }
 
     public record ChatRequest(String message, String apiKey, String conversationId, String modelId,
                               String agentId, String mode, String requestId, String permissionMode, String reasoningEffort,
@@ -1861,7 +2401,19 @@ public final class AsterController {
     public record WorkspaceRequest(String name, String directory, Boolean enabled, Boolean active,
                                    Boolean writeEnabled, Long maxReadBytes, Long maxWriteBytes,
                                    Integer maxProcessTimeoutSeconds, Long maxProcessOutputBytes,
-                                   java.util.Set<String> allowedCommands) {
+                                   java.util.Set<String> allowedCommands, String kind) {
+    }
+
+    public record WorkspaceMemberRequest(String userId, String role) {
+    }
+
+    public record WorkspaceMemoryRequest(String version, String content) {
+    }
+
+    public record WorkspaceMemoryRangeRequest(String version, int startLine, int endLine, String content) {
+    }
+
+    public record MemoryCharacterRangeRequest(String version, int start, int end, String content) {
     }
 
     public record ResourceSubscriptionRequest(String uri) {
@@ -1935,7 +2487,7 @@ public final class AsterController {
 
     public record ConversationMessageResponse(String role, String content, String reasoningContent,
                                               String toolCallId, java.util.List<ToolCallResponse> toolCalls,
-                                              String runId, java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> attachments) {
+                                              String eventId, String runId, java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> attachments) {
     }
 
     public record ToolCallResponse(String id, String name, tools.jackson.databind.JsonNode arguments) {
@@ -2063,6 +2615,6 @@ public final class AsterController {
     }
 
     public record ContextCompactResponse(String conversationId, boolean compacted, int messageCount,
-                                         int estimatedTokens, int maxTokens, boolean truncated) {
+                                         int estimatedTokens, int maxTokens, boolean truncated, int beforeEstimatedTokens) {
     }
 }

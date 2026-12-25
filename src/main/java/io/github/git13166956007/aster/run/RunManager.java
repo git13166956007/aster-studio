@@ -61,7 +61,9 @@ public final class RunManager {
         synchronized (this) {
             id = requestedId == null ? UUID.randomUUID().toString() : UUID.fromString(requestedId).toString();
             RunData run = new RunData(id, TenantContext.get(), spec.parentRunId(), spec.kind(), RunStatus.RUNNING, spec.conversationId(),
-                    spec.planId(), spec.stepId(), spec.agentId(), spec.modelId(), Instant.now(), null, null, null);
+                    spec.planId(), spec.stepId(), spec.agentId(), spec.modelId(), spec.workspaceId(),
+                    spec.userId(),
+                    Instant.now(), null, null, null);
             store.createRun(run);
         }
         event(id, "lifecycle:started", "run_started", spec.kind().value());
@@ -266,7 +268,9 @@ public final class RunManager {
                     .orElseThrow(() -> new IllegalArgumentException("unknown run: " + id));
             if (current.status() == status || current.status().terminal()) return false;
             RunData next = new RunData(current.id(), current.tenantId(), current.parentRunId(), current.kind(), status, current.conversationId(),
-                    current.planId(), current.stepId(), current.agentId(), current.modelId(), current.startedAt(),
+                    current.planId(), current.stepId(), current.agentId(), current.modelId(), current.workspaceId(),
+                    current.userId(),
+                    current.startedAt(),
                     status.terminal() ? Instant.now() : null, error, output);
             String eventKey = "lifecycle:" + eventType + ":" + UUID.randomUUID();
             long eventId = store instanceof InMemoryRunStore memory ? memory.nextEventId() : 0;

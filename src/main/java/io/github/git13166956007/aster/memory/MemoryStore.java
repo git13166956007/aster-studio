@@ -12,4 +12,25 @@ public interface MemoryStore {
     MemoryRecordData save(MemoryRecordData memory) throws Exception;
 
     void delete(long id) throws Exception;
+
+    /** Commit metadata and its document mutation together, or commit neither. */
+    MemoryRecordData saveWithPending(MemoryRecordData memory, String workspaceId, String content,
+                                     String expectedContent) throws Exception;
+
+    /** Commit deletion and its document mutation together, or commit neither. */
+    void deleteWithPending(MemoryRecordData memory, String workspaceId, String expectedContent) throws Exception;
+
+    List<PendingMemoryMutation> pending(String workspaceId) throws Exception;
+
+    /** Internal maintenance enumeration; callers must use the recorded tenant for replay. */
+    List<PendingWorkspace> pendingWorkspaces() throws Exception;
+
+    void withWorkspaceLock(String workspaceId, LockedAction action) throws Exception;
+
+    void acknowledge(String operationId) throws Exception;
+
+    record PendingWorkspace(String tenantId, String workspaceId) { }
+
+    @FunctionalInterface
+    interface LockedAction { void run() throws Exception; }
 }
