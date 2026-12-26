@@ -96,6 +96,7 @@ public final class AnthropicChatModel implements ChatModel {
         String stopReason = null;
         Integer promptTokens = null;
         Integer completionTokens = null;
+        Integer cachedPromptTokens = null;
         String eventName = null;
         boolean sawSse = false;
 
@@ -114,6 +115,7 @@ public final class AnthropicChatModel implements ChatModel {
                         case "message_start" -> {
                             JsonNode usage = node.path("message").path("usage");
                             promptTokens = intVal(usage, "input_tokens", promptTokens);
+                            cachedPromptTokens = intVal(usage, "cache_read_input_tokens", cachedPromptTokens);
                         }
                         case "content_block_start" -> {
                             JsonNode block = node.path("content_block");
@@ -179,7 +181,8 @@ public final class AnthropicChatModel implements ChatModel {
                 promptTokens,
                 completionTokens,
                 total,
-                reasoning.length() == 0 ? null : reasoning.toString());
+                reasoning.length() == 0 ? null : reasoning.toString(),
+                cachedPromptTokens);
     }
 
     private ModelResponse parseCompletion(JsonNode root) throws Exception {
@@ -214,7 +217,8 @@ public final class AnthropicChatModel implements ChatModel {
                 promptTokens,
                 completionTokens,
                 total,
-                reasoning.length() == 0 ? null : reasoning.toString());
+                reasoning.length() == 0 ? null : reasoning.toString(),
+                intVal(usage, "cache_read_input_tokens", null));
     }
 
     private ObjectNode requestJson(List<ChatMessage> messages, List<ToolDefinition> tools, boolean stream) {

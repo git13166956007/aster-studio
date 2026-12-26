@@ -471,3 +471,26 @@ CREATE TABLE IF NOT EXISTS aster_scheduled_job (
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     INDEX idx_aster_schedule_tenant (tenant_id, enabled)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS aster_run_checkpoint (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    tenant_id VARCHAR(128) NOT NULL DEFAULT 'default',
+    run_id VARCHAR(64) NOT NULL,
+    workspace_id VARCHAR(255) NULL,
+    relative_path VARCHAR(1024) NOT NULL,
+    existed_before BOOLEAN NOT NULL,
+    before_content LONGTEXT NULL,
+    after_content LONGTEXT NULL,
+    recorded_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_aster_checkpoint_run (tenant_id, run_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS aster_tenant_quota (
+    tenant_id VARCHAR(128) NOT NULL PRIMARY KEY,
+    daily_token_limit BIGINT NOT NULL DEFAULT 0,
+    daily_cost_limit_usd DOUBLE NOT NULL DEFAULT 0,
+    tokens_used_today BIGINT NOT NULL DEFAULT 0,
+    cost_used_today_usd DOUBLE NOT NULL DEFAULT 0,
+    usage_date CHAR(10) NOT NULL,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

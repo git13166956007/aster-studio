@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowUpRight, ChevronDown, RefreshCw, Search, XCircle } from "lucide-react";
+import { ArrowUpRight, ChevronDown, RefreshCw, RotateCcw, Search, XCircle } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { RunStatus, dateTime, readable } from "@/components/RunPresentation";
-import { api, type RunEventRecord, type RunSummary } from "@/utils/api";
+import { api, type RunEventRecord, type RunFileDiff, type RunSummary } from "@/utils/api";
 import { formatElapsed, timestamp } from "@/utils/run-timing";
 import { parseToolEvent } from "@/utils/tool-events";
 
@@ -25,6 +25,8 @@ export default function RunsView() {
   const [events, setEvents] = useState<RunEventRecord[]>([]);
   const [eventsLoading, setEventsLoading] = useState(false);
   const [eventsError, setEventsError] = useState("");
+  const [diffs, setDiffs] = useState<RunFileDiff[]>([]);
+  const [diffNotice, setDiffNotice] = useState("");
   const [canceling, setCanceling] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -36,12 +38,24 @@ export default function RunsView() {
   useEffect(() => {
     if (!selected) return;
     let active = true;
-    setEventsLoading(true); setEventsError(""); setEvents([]);
+    setEventsLoading(true); setEventsError(""); setEvents([]); setDiffs([]); setDiffNotice("");
     api.runEvents(selected).then((value) => { if (active) setEvents(value); })
       .catch((e) => { if (active) setEventsError(e instanceof Error ? e.message : "无法加载运行详情"); })
       .finally(() => { if (active) setEventsLoading(false); });
+    api.runDiff(selected).then((value) => { if (active) setDiffs(value); }).catch(() => {});
     return () => { active = false; };
   }, [selected]);
+
+  async function rewind(id: string) {
+    if (!window.confirm("确认将本次运行修改/创建的工作区文件回滚到执行前状态吗？")) return;
+    setDiffNotice("");
+    try {
+      const res = await api.rewindRun(id);
+      setDiffNotice(`已回滚：恢复 ${res.restoredFiles.length} 个文件，删除 ${res.deletedFiles.length} 个新建文件。`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "回滚失败");
+    }
+  }
 
   async function cancel(id: string) {
     setCanceling(id); setError("");
@@ -80,6 +94,22 @@ export default function RunsView() {
           {open && <div className="border-t bg-muted/20 px-4 py-4 sm:px-5"><div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground"><span className="break-all">运行 ID：{item.id}</span>{item.modelId && <span>模型：{item.modelId}</span>}</div>
             <div className="mt-3 flex flex-wrap gap-2">{item.conversationId && <Button asChild size="sm" variant="outline"><Link to={`/?conversationId=${encodeURIComponent(item.conversationId)}`}>查看会话 <ArrowUpRight className="size-3.5" /></Link></Button>}{["RUNNING", "WAITING_APPROVAL"].includes(item.status?.toUpperCase()) && <Button size="sm" variant="outline" disabled={canceling === item.id} onClick={() => void cancel(item.id)}><XCircle className="size-4" />{canceling === item.id ? "正在取消…" : "取消运行"}</Button>}</div>
             {items.some((child) => child.parentRunId === item.id) && <div className="mt-5"><h3 className="text-sm font-medium">子运行</h3><div className="mt-2 flex flex-wrap gap-2">{items.filter((child) => child.parentRunId === item.id).map((child) => <button key={child.id} type="button" onClick={() => { setFilter("ALL"); setQuery(""); setSelected(child.id); window.setTimeout(() => document.getElementById(`run-${child.id}`)?.scrollIntoView({ block: "start", behavior: "smooth" }), 0); }} className="rounded-md border bg-background px-3 py-2 text-left text-xs hover:bg-muted">{readable(child.kind)} <span className="ml-2 text-muted-foreground">{readable(child.status)}</span></button>)}</div><p className="mt-1 text-xs text-muted-foreground">点击子运行查看其独立过程。</p></div>}
+            {diffs.length > 0 ? <div className="mt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-medium">文件变更 Diff（{diffs.length}）</h3>
+                <Button size="sm" variant="outline" onClick={() => void rewind(item.id)}><RotateCcw className="size-3.5" />回滚文件变更</Button>
+              </div>
+              {diffNotice ? <p className="mt-2 text-xs text-emerald-700">{diffNotice}</p> : null}
+              <div className="mt-2 space-y-2">{diffs.map((d) => <details key={d.relativePath} className="rounded-md border bg-background">
+                <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs hover:bg-muted/40">
+                  <code className="font-mono font-medium">{d.relativePath}</code>
+                  {!d.existedBefore ? <span className="text-emerald-700">新建</span> : null}
+                  <span className="ml-auto text-emerald-700">+{d.addedLines}</span>
+                  <span className="text-red-700">-{d.removedLines}</span>
+                </summary>
+                <pre className="max-h-64 overflow-auto border-t bg-muted/30 p-3 font-mono text-[11px] leading-5">{d.unifiedDiff}</pre>
+              </details>)}</div>
+            </div> : null}
             <div className="mt-5"><h3 className="text-sm font-medium">执行过程</h3><p className="mt-1 text-xs text-muted-foreground">按发生顺序展示已记录的步骤，点击查看内容。</p>{eventsLoading ? <p className="mt-2 text-sm text-muted-foreground">正在加载…</p> : eventsError ? <p role="alert" className="mt-2 text-sm text-destructive">{eventsError}</p> : events.length ? <ol className="mt-3 space-y-2 border-l pl-4">{events.map((event, index) => {
               const tool = (event.type === "tool_call" || event.type === "tool_result") && event.payload ? parseToolEvent(event.payload) : null;
               const matchingResult = event.type === "tool_call" && tool?.id ? events.slice(index + 1).find((candidate) => candidate.type === "tool_result" && candidate.payload && parseToolEvent(candidate.payload).id === tool.id) : undefined;

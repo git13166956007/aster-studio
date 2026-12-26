@@ -69,8 +69,13 @@ public final class AgentLoop implements AutoCloseable {
     private final ThreadLocal<String> fixedWorkspace = new ThreadLocal<String>();
     private volatile java.util.function.Function<ServiceKey<?>, PluginLease> serviceLeaser;
     private volatile RunMetrics metrics;
+    private volatile io.github.git13166956007.aster.model.DualModelRoutingService dualModelRouting;
     private final io.github.git13166956007.aster.security.SessionApprovalRegistry sessionApprovals =
             new io.github.git13166956007.aster.security.SessionApprovalRegistry();
+
+    public void setDualModelRouting(io.github.git13166956007.aster.model.DualModelRoutingService routing) {
+        this.dualModelRouting = routing;
+    }
 
     public void grantSessionApproval(String tenantId, String conversationId, String toolName) {
         sessionApprovals.grant(tenantId, conversationId, toolName);
@@ -1261,12 +1266,19 @@ public final class AgentLoop implements AutoCloseable {
     private RunOptions options(String modelId, String agentId, AgentMode modeOverride,
                                String memoryNamespace, String memorySubjectKey, ApprovalMode approvalMode) {
         AgentProfileRegistry profileRegistry = profileRegistry();
+        AgentMode effectiveMode = modeOverride == null
+                ? (profileRegistry == null ? AgentMode.CHAT : profileRegistry.resolve(agentId).mode())
+                : modeOverride;
+        String resolvedModel = blankToNull(modelId);
+        if (resolvedModel == null && dualModelRouting != null) {
+            resolvedModel = blankToNull(dualModelRouting.resolveModelId(effectiveMode, null));
+        }
         if (profileRegistry == null) {
-            return new RunOptions(blankToNull(modelId), modeOverride == null ? AgentMode.CHAT : modeOverride,
+            return new RunOptions(resolvedModel, effectiveMode,
                     maxTurns, "", null, null, 64, 300, 4, memoryNamespace, memorySubjectKey, agentId, Map.of(), approvalMode);
         }
         AgentProfileData profile = profileRegistry.resolve(agentId);
-        return new RunOptions(blankToNull(modelId) == null ? profile.modelId() : blankToNull(modelId),
+        return new RunOptions(resolvedModel == null ? profile.modelId() : resolvedModel,
                 modeOverride == null ? profile.mode() : modeOverride, profile.maxTurns(), profile.systemPrompt(),
                 profile.allowedToolNames().isEmpty() ? null : Set.copyOf(profile.allowedToolNames()),
                 profile.skillIds().isEmpty() ? null : Set.copyOf(profile.skillIds()), profile.maxToolCalls(),
@@ -1761,84 +1773,6 @@ public final class AgentLoop implements AutoCloseable {
     private void deleteContinuation(String runId) throws Exception {
         AgentContinuationStore continuations = continuationStore();
         if (continuations != null && runId != null) continuations.delete(runId);
-    }
-
-    /** Streams immediately and periodically persists the current bounded content block. */
-    private static final class RunDeltaBuffer {
-        private static final java.util.concurrent.ScheduledExecutorService FLUSHER =
-                java.util.concurrent.Executors.newScheduledThreadPool(2, task -> {
-                    Thread thread = new Thread(task, "aster-run-text-flush");
-                    thread.setDaemon(true);
-                    return thread;
-                });
-        private final String runId;
-        private final RunManager runManager;
-        private final AgentStreamListener listener;
-        private final String tenant;
-        private final java.util.concurrent.ScheduledFuture<?> periodic;
-        private Exception writeFailure;
-        private boolean sawText;
-        private boolean sawReasoning;
-        private boolean closed;
-
-        private RunDeltaBuffer(String runId, RunManager runManager, AgentStreamListener listener) {
-            this.runId = runId;
-            this.runManager = runManager;
-            this.listener = listener;
-            this.tenant = io.github.git13166956007.aster.security.TenantContext.get();
-            this.periodic = runId == null || runManager == null ? null
-                    : FLUSHER.scheduleWithFixedDelay(this::flushPeriodic, 1, 1, java.util.concurrent.TimeUnit.SECONDS);
-        }
-
-        private synchronized void text(String delta) {
-            publish("model_delta", delta, false);
-        }
-
-        private synchronized void reasoning(String delta) {
-            publish("reasoning_delta", delta, true);
-        }
-
-        private void publish(String type, String delta, boolean reasoning) {
-            if (closed || delta == null || delta.isEmpty()) return;
-            if (writeFailure != null) throw new IllegalStateException("failed to persist run text", writeFailure);
-            if (runId != null && runManager != null) {
-                try { runManager.textDelta(runId, type, delta); }
-                catch (Exception exception) { throw new IllegalStateException("failed to record run text", exception); }
-            }
-            if (reasoning) {
-                sawReasoning = true;
-                listener.onReasoning(delta);
-            } else {
-                sawText = true;
-                listener.onText(delta);
-            }
-        }
-
-        private synchronized void emitMissing(ModelResponse response, ModelStreamListener source) {
-            if (response == null) return;
-            if (!sawReasoning && response.reasoningContent() != null) source.onReasoning(response.reasoningContent());
-            if (!sawText && response.content() != null) source.onText(response.content());
-        }
-
-        private synchronized void flushPeriodic() {
-            if (closed || writeFailure != null) return;
-            io.github.git13166956007.aster.security.TenantContext.set(tenant);
-            try { runManager.flushText(runId); }
-            catch (Exception exception) { writeFailure = exception; }
-            finally { io.github.git13166956007.aster.security.TenantContext.clear(); }
-        }
-
-        private synchronized void flushAll() {
-            if (closed) return;
-            closed = true;
-            if (periodic != null) periodic.cancel(false);
-            try {
-                if (runId != null && runManager != null) runManager.finishText(runId);
-                if (writeFailure != null) throw new IllegalStateException("failed to persist run text", writeFailure);
-            } catch (Exception exception) {
-                throw new IllegalStateException("failed to finish run text", exception);
-            }
-        }
     }
 
     @Override

@@ -10,6 +10,8 @@ import io.github.git13166956007.aster.provider.deepseek.ModelConfigurationExcept
 import io.github.git13166956007.aster.provider.deepseek.ModelQuotaException;
 import io.github.git13166956007.aster.provider.gemini.GeminiChatModel;
 import io.github.git13166956007.aster.provider.openai.OpenAiCompatibleChatModel;
+import io.github.git13166956007.aster.quota.TenantQuotaService;
+import io.github.git13166956007.aster.security.TenantContext;
 import java.io.IOException;
 import java.net.http.HttpTimeoutException;
 import io.github.git13166956007.aster.tool.ToolDefinition;
@@ -23,8 +25,10 @@ public final class ModelRouter implements ChatModel {
     private final ObjectMapper objectMapper;
     private io.github.git13166956007.aster.attachment.AttachmentService attachments;
     private volatile ModelConnectionPool connectionPool;
+    private volatile TenantQuotaService tenantQuotaService;
 
     public void setConnectionPool(ModelConnectionPool pool) { this.connectionPool = pool; }
+    public void setTenantQuotaService(TenantQuotaService service) { this.tenantQuotaService = service; }
     public void setAttachmentService(io.github.git13166956007.aster.attachment.AttachmentService service) { this.attachments = service; }
 
     public ModelRouter(ModelRegistry registry, ObjectMapper objectMapper) {
@@ -57,6 +61,9 @@ public final class ModelRouter implements ChatModel {
     @Override
     public ModelResponse complete(List<ChatMessage> messages, List<ToolDefinition> tools,
                                   String apiKey, String modelId, String reasoningEffort) throws Exception {
+        if (tenantQuotaService != null) {
+            tenantQuotaService.checkQuota(TenantContext.get());
+        }
         Exception lastFailure = null;
         for (ModelProfileData profile : registry.resolveCandidates(modelId)) {
             long started = System.nanoTime();
@@ -71,6 +78,7 @@ public final class ModelRouter implements ChatModel {
                 ModelResponse response = client(withReasoningEffort(profile, reasoningEffort)).complete(resolved, effectiveTools(profile, tools), apiKey);
                 registry.recordSuccess(profile.id(), elapsedMs(started));
                 registry.recordUsage(profile.id(), resolved, response);
+                recordTenantQuota(profile, resolved, response);
                 return response;
             } catch (Exception exception) {
                 registry.recordFailure(profile.id(), elapsedMs(started), exception);
@@ -94,6 +102,9 @@ public final class ModelRouter implements ChatModel {
     public ModelResponse stream(List<ChatMessage> messages, List<ToolDefinition> tools,
                                 String apiKey, String modelId, String reasoningEffort,
                                 ModelStreamListener listener) throws Exception {
+        if (tenantQuotaService != null) {
+            tenantQuotaService.checkQuota(TenantContext.get());
+        }
         Exception lastFailure = null;
         AtomicBoolean emitted = new AtomicBoolean(false);
         for (ModelProfileData profile : registry.resolveCandidates(modelId)) {
@@ -126,6 +137,7 @@ public final class ModelRouter implements ChatModel {
                 }
                 registry.recordSuccess(profile.id(), elapsedMs(started));
                 registry.recordUsage(profile.id(), resolved, response);
+                recordTenantQuota(profile, resolved, response);
                 return response;
             } catch (Exception exception) {
                 registry.recordFailure(profile.id(), elapsedMs(started), exception);
@@ -138,6 +150,28 @@ public final class ModelRouter implements ChatModel {
             }
         }
         throw lastFailure == null ? new IllegalStateException("no model candidates available") : lastFailure;
+    }
+
+    private void recordTenantQuota(ModelProfileData profile, List<ChatMessage> messages, ModelResponse response) {
+        if (tenantQuotaService == null) return;
+        try {
+            int promptTokens = response == null || response.promptTokens() == null
+                    ? tokenizer(profile.id()).count(messages == null ? List.of() : messages)
+                    : Math.max(0, response.promptTokens());
+            int completionTokens = response == null || response.completionTokens() == null
+                    ? (response == null ? 0 : tokenizer(profile.id()).count(ChatMessage.assistant(response.content(), response.toolCalls())))
+                    : Math.max(0, response.completionTokens());
+            long totalTokens = response == null || response.totalTokens() == null
+                    ? (long) promptTokens + completionTokens
+                    : Math.max(0L, response.totalTokens());
+            double estimatedCost = (profile.inputPricePerMillionTokens() == null ? 0
+                    : promptTokens * profile.inputPricePerMillionTokens() / 1_000_000d)
+                    + (profile.outputPricePerMillionTokens() == null ? 0
+                    : completionTokens * profile.outputPricePerMillionTokens() / 1_000_000d);
+            tenantQuotaService.recordUsage(TenantContext.get(), totalTokens, estimatedCost);
+        } catch (Exception ignored) {
+            // Quota telemetry must not turn a successful model response into a failure.
+        }
     }
 
     private static List<ToolDefinition> effectiveTools(ModelProfileData profile, List<ToolDefinition> tools) {

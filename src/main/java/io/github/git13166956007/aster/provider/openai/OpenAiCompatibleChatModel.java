@@ -121,6 +121,7 @@ public final class OpenAiCompatibleChatModel implements ChatModel {
         Integer promptTokens = null;
         Integer completionTokens = null;
         Integer totalTokens = null;
+        Integer cachedPromptTokens = null;
         StringBuilder reasoning = new StringBuilder();
         boolean sawSsePayload = false;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
@@ -142,6 +143,7 @@ public final class OpenAiCompatibleChatModel implements ChatModel {
                     promptTokens = integerValue(usage, "prompt_tokens", promptTokens);
                     completionTokens = integerValue(usage, "completion_tokens", completionTokens);
                     totalTokens = integerValue(usage, "total_tokens", totalTokens);
+                    cachedPromptTokens = extractCachedTokens(usage, cachedPromptTokens);
                 }
                 JsonNode choice = chunk.path("choices").path(0);
                 JsonNode delta = choice.path("delta");
@@ -198,7 +200,8 @@ public final class OpenAiCompatibleChatModel implements ChatModel {
             toolCalls.add(new ToolCall(partial.id, partial.name, objectMapper.readTree(arguments)));
         }
         return new ModelResponse(content.length() == 0 ? null : content.toString(), toolCalls, finishReason,
-                promptTokens, completionTokens, totalTokens, reasoning.length() == 0 ? null : reasoning.toString());
+                promptTokens, completionTokens, totalTokens, reasoning.length() == 0 ? null : reasoning.toString(),
+                cachedPromptTokens);
     }
 
     public List<ModelCatalogEntry> listModels(String requestApiKey) throws Exception {
@@ -235,7 +238,19 @@ public final class OpenAiCompatibleChatModel implements ChatModel {
         JsonNode usage = root.path("usage");
         return new ModelResponse(content, toolCalls, choice.path("finish_reason").asText(null),
                 integerValue(usage, "prompt_tokens", null), integerValue(usage, "completion_tokens", null),
-                integerValue(usage, "total_tokens", null), reasoning);
+                integerValue(usage, "total_tokens", null), reasoning, extractCachedTokens(usage, null));
+    }
+
+    private static Integer extractCachedTokens(JsonNode usage, Integer fallback) {
+        if (usage == null || !usage.isObject()) return fallback;
+        Integer hit = integerValue(usage, "prompt_cache_hit_tokens", null);
+        if (hit != null) return hit;
+        JsonNode details = usage.path("prompt_tokens_details");
+        if (details.isObject()) {
+            Integer cached = integerValue(details, "cached_tokens", null);
+            if (cached != null) return cached;
+        }
+        return fallback;
     }
 
     private static Integer integerValue(JsonNode object, String field, Integer fallback) {

@@ -12,6 +12,7 @@ public final class ModelResponse {
     private final Integer promptTokens;
     private final Integer completionTokens;
     private final Integer totalTokens;
+    private final Integer cachedPromptTokens;
 
     public ModelResponse(String content, List<ToolCall> toolCalls, String finishReason) {
         this(content, toolCalls, finishReason, null, null, null);
@@ -19,12 +20,18 @@ public final class ModelResponse {
 
     public ModelResponse(String content, List<ToolCall> toolCalls, String finishReason,
                          Integer promptTokens, Integer completionTokens, Integer totalTokens) {
-        this(content, toolCalls, finishReason, promptTokens, completionTokens, totalTokens, null);
+        this(content, toolCalls, finishReason, promptTokens, completionTokens, totalTokens, null, null);
     }
 
     public ModelResponse(String content, List<ToolCall> toolCalls, String finishReason,
                          Integer promptTokens, Integer completionTokens, Integer totalTokens,
                          String reasoningContent) {
+        this(content, toolCalls, finishReason, promptTokens, completionTokens, totalTokens, reasoningContent, null);
+    }
+
+    public ModelResponse(String content, List<ToolCall> toolCalls, String finishReason,
+                         Integer promptTokens, Integer completionTokens, Integer totalTokens,
+                         String reasoningContent, Integer cachedPromptTokens) {
         this.content = content;
         this.toolCalls = Collections.unmodifiableList(new ArrayList<ToolCall>(toolCalls));
         this.finishReason = finishReason;
@@ -32,6 +39,7 @@ public final class ModelResponse {
         this.promptTokens = promptTokens;
         this.completionTokens = completionTokens;
         this.totalTokens = totalTokens;
+        this.cachedPromptTokens = cachedPromptTokens;
     }
 
     public String content() {
@@ -60,5 +68,9 @@ public final class ModelResponse {
 
     public Integer totalTokens() {
         return totalTokens;
+    }
+
+    public Integer cachedPromptTokens() {
+        return cachedPromptTokens;
     }
 }

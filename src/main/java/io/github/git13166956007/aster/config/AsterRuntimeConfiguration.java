@@ -786,9 +786,11 @@ public class AsterRuntimeConfiguration {
 
     @Bean
     public ChatModel chatModel(ObjectMapper objectMapper, ModelRegistry modelRegistry, Environment environment,
-                               io.github.git13166956007.aster.attachment.AttachmentService attachments) {
+                               io.github.git13166956007.aster.attachment.AttachmentService attachments,
+                               io.github.git13166956007.aster.quota.TenantQuotaService tenantQuotaService) {
         ModelRouter router = new ModelRouter(modelRegistry, objectMapper);
         router.setAttachmentService(attachments);
+        router.setTenantQuotaService(tenantQuotaService);
         ModelConnectionPool pool = new ModelConnectionPool(
                 Integer.parseInt(environment.getProperty("aster.model.pool.max-concurrent", "10")),
                 Integer.parseInt(environment.getProperty("aster.model.pool.max-per-minute", "60")));
@@ -1103,5 +1105,64 @@ public class AsterRuntimeConfiguration {
         boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.scheduler.enabled", "true"));
         return new io.github.git13166956007.aster.schedule.ScheduledJobService(
                 store, agentLoop, webhookDispatcher, enabled);
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.checkpoint.CheckpointStore checkpointStore(Environment environment) {
+        boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.persistence.enabled", "false"));
+        if (!enabled) return new io.github.git13166956007.aster.checkpoint.InMemoryCheckpointStore();
+        return new io.github.git13166956007.aster.checkpoint.MariaDbCheckpointStore(
+                environment.getProperty("aster.persistence.jdbc-url"),
+                environment.getProperty("aster.persistence.username"),
+                environment.getProperty("aster.persistence.password"));
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.checkpoint.CheckpointService checkpointService(
+            io.github.git13166956007.aster.checkpoint.CheckpointStore checkpointStore,
+            ToolRegistry toolRegistry,
+            WorkspaceRegistry workspaceRegistry) {
+        io.github.git13166956007.aster.checkpoint.CheckpointService service =
+                new io.github.git13166956007.aster.checkpoint.CheckpointService(checkpointStore);
+        toolRegistry.setCheckpointService(service, workspaceRegistry);
+        return service;
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.model.DualModelRoutingService dualModelRoutingService(
+            AgentLoop agentLoop,
+            Environment environment) {
+        io.github.git13166956007.aster.model.DualModelRoutingConfig defaults =
+                new io.github.git13166956007.aster.model.DualModelRoutingConfig(
+                        environment.getProperty("aster.model.routing.planning-model-id"),
+                        environment.getProperty("aster.model.routing.execution-model-id"),
+                        Boolean.parseBoolean(environment.getProperty(
+                                "aster.model.routing.escalate-on-failure", "true")));
+        io.github.git13166956007.aster.model.DualModelRoutingService service =
+                new io.github.git13166956007.aster.model.DualModelRoutingService(defaults);
+        agentLoop.setDualModelRouting(service);
+        return service;
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.workspace.WorktreeService worktreeService(
+            WorkspaceRegistry workspaceRegistry) {
+        return new io.github.git13166956007.aster.workspace.WorktreeService(workspaceRegistry);
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.quota.TenantQuotaStore tenantQuotaStore(Environment environment) {
+        boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.persistence.enabled", "false"));
+        if (!enabled) return new io.github.git13166956007.aster.quota.InMemoryTenantQuotaStore();
+        return new io.github.git13166956007.aster.quota.MariaDbTenantQuotaStore(
+                environment.getProperty("aster.persistence.jdbc-url"),
+                environment.getProperty("aster.persistence.username"),
+                environment.getProperty("aster.persistence.password"));
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.quota.TenantQuotaService tenantQuotaService(
+            io.github.git13166956007.aster.quota.TenantQuotaStore tenantQuotaStore) {
+        return new io.github.git13166956007.aster.quota.TenantQuotaService(tenantQuotaStore);
     }
 }

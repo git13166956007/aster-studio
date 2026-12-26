@@ -15,7 +15,7 @@ import { PageEmpty } from "@/components/PageEmpty";
 import { PageHeader } from "@/components/PageHeader";
 import { ResourceGrid } from "@/components/ResourceGrid";
 import { Badge } from "@/components/ui/badge";
-import { api, type ModelSummary } from "@/utils/api";
+import { api, type DualModelRoutingConfig, type ModelSummary } from "@/utils/api";
 import { ConfirmDialog, PromptDialog } from "@/components/ConfirmDialog";
 
 const PROVIDER_DEFAULTS: Record<string, string> = {
@@ -89,10 +89,26 @@ export default function ModelsView() {
   const [testKey, setTestKey] = useState("");
   const [notice, setNotice] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ModelSummary | null>(null);
+  const [routing, setRouting] = useState<DualModelRoutingConfig>({ planningModelId: "", executionModelId: "", escalateToPlanningOnFailure: true });
 
   useEffect(() => {
     refresh();
+    api.modelRouting().then(setRouting).catch(() => {});
   }, []);
+
+  async function saveRouting() {
+    try {
+      const saved = await api.updateModelRouting({
+        planningModelId: routing.planningModelId || null,
+        executionModelId: routing.executionModelId || null,
+        escalateToPlanningOnFailure: routing.escalateToPlanningOnFailure !== false,
+      });
+      setRouting(saved);
+      setNotice("双模型分层路由已保存");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : String(requestError));
+    }
+  }
 
   async function refresh() {
     setLoading(true);
@@ -232,6 +248,34 @@ export default function ModelsView() {
         <div className="mb-3 flex items-center justify-between rounded-lg border bg-card px-3 py-2 text-sm">
           <span>{notice}</span>
           <Button size="sm" variant="ghost" onClick={() => setNotice("")}>关闭</Button>
+        </div>
+      ) : null}
+
+      {items.length > 0 ? (
+        <div className="mb-5 flex flex-wrap items-end gap-3 rounded-lg border bg-card p-4 text-sm">
+          <div className="min-w-48 flex-1 space-y-1">
+            <Label>Plan 模式默认模型（强推理）</Label>
+            <select
+              className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+              value={routing.planningModelId || ""}
+              onChange={(e) => setRouting({ ...routing, planningModelId: e.target.value })}
+            >
+              <option value="">跟随当前激活模型</option>
+              {items.map((m) => <option key={m.id} value={m.id}>{m.name || m.model}</option>)}
+            </select>
+          </div>
+          <div className="min-w-48 flex-1 space-y-1">
+            <Label>Build 模式默认模型（快/低价）</Label>
+            <select
+              className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+              value={routing.executionModelId || ""}
+              onChange={(e) => setRouting({ ...routing, executionModelId: e.target.value })}
+            >
+              <option value="">跟随当前激活模型</option>
+              {items.map((m) => <option key={m.id} value={m.id}>{m.name || m.model}</option>)}
+            </select>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => void saveRouting()}>保存分层路由</Button>
         </div>
       ) : null}
 

@@ -25,7 +25,8 @@ public final class AdminAuthorizationFilter implements Filter {
     private static final Set<String> USER_POST_PATHS = Set.of(
             "/api/v1/chat",
             "/api/v1/chat/stream",
-            "/api/v1/conversations"
+            "/api/v1/conversations",
+            "/api/v1/im/approval/callback"
     );
     private static final Set<String> USER_PUT_PATHS = Set.of(
             "/api/v1/users/me/memory",

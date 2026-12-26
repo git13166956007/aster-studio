@@ -97,6 +97,7 @@ public final class GeminiChatModel implements ChatModel {
         Integer promptTokens = null;
         Integer completionTokens = null;
         Integer totalTokens = null;
+        Integer cachedPromptTokens = null;
         boolean sawSse = false;
 
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
@@ -134,6 +135,7 @@ public final class GeminiChatModel implements ChatModel {
                     promptTokens = intVal(usage, "promptTokenCount", promptTokens);
                     completionTokens = intVal(usage, "candidatesTokenCount", completionTokens);
                     totalTokens = intVal(usage, "totalTokenCount", totalTokens);
+                    cachedPromptTokens = intVal(usage, "cachedContentTokenCount", cachedPromptTokens);
                 }
             }
         }
@@ -148,7 +150,8 @@ public final class GeminiChatModel implements ChatModel {
                 promptTokens,
                 completionTokens,
                 totalTokens,
-                null);
+                null,
+                cachedPromptTokens);
     }
 
     private ModelResponse parseResponse(JsonNode root) {
@@ -177,7 +180,8 @@ public final class GeminiChatModel implements ChatModel {
                 intVal(usage, "promptTokenCount", null),
                 intVal(usage, "candidatesTokenCount", null),
                 intVal(usage, "totalTokenCount", null),
-                null);
+                null,
+                intVal(usage, "cachedContentTokenCount", null));
     }
 
     private ObjectNode requestJson(List<ChatMessage> messages, List<ToolDefinition> tools) {

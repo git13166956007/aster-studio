@@ -3,7 +3,7 @@ import { PageEmpty } from "@/components/PageEmpty";
 import { PageHeader } from "@/components/PageHeader";
 import { ResourceGrid } from "@/components/ResourceGrid";
 import { StatusBadge } from "@/components/StatusBadge";
-import { api, type WorkspaceSummary } from "@/utils/api";
+import { api, type WorktreeInfo, type WorkspaceSummary } from "@/utils/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -18,6 +18,18 @@ export default function WorkspacesView() {
   const [memberRole, setMemberRole] = useState("member");
   const [networkName, setNetworkName] = useState("");
   const [networkWorkspace, setNetworkWorkspace] = useState("");
+  const [worktreesByWs, setWorktreesByWs] = useState<Record<string, WorktreeInfo[]>>({});
+  const [newTaskName, setNewTaskName] = useState("");
+  const [worktreeDiffText, setWorktreeDiffText] = useState("");
+
+  async function loadWorktrees(id: string) {
+    try {
+      const list = await api.worktrees(id);
+      setWorktreesByWs((cur) => ({ ...cur, [id]: list }));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "当前工作区不是 Git 仓库或无法读取 worktree");
+    }
+  }
 
   useEffect(() => {
     api.workspaces().then(setItems).catch(() => {}).finally(() => setLoading(false));
@@ -120,7 +132,28 @@ export default function WorkspacesView() {
                   网络策略
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => void loadMembers(item.id)}>成员</Button>
+                <Button size="sm" variant="outline" onClick={() => void loadWorktrees(item.id)}>Worktree</Button>
               </div>
+              {worktreesByWs[item.id] ? (
+                <div className="mt-3 space-y-2 border-t pt-3">
+                  <div className="flex gap-2">
+                    <Input className="h-8" placeholder="任务名（如 task-1）" value={newTaskName} onChange={(e) => setNewTaskName(e.target.value)} />
+                    <Button size="sm" onClick={() => void api.createWorktree(item.id, newTaskName.trim()).then(() => { setNewTaskName(""); return loadWorktrees(item.id); }).catch((e) => setMessage(String(e)))}>创建</Button>
+                  </div>
+                  {worktreesByWs[item.id].map((wt) => {
+                    const name = wt.branch?.replace(/^refs\/heads\/aster\//, "") || "";
+                    const isAster = Boolean(wt.branch?.startsWith("refs/heads/aster/"));
+                    return <div key={wt.path} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-mono">{wt.branch || wt.path}</span>
+                      {isAster ? <div className="flex gap-1">
+                        <Button size="sm" variant="ghost" onClick={() => void api.worktreeDiff(item.id, name).then((r) => setWorktreeDiffText(r.diff || "无变更"))}>Diff</Button>
+                        <Button size="sm" variant="ghost" onClick={() => void api.removeWorktree(item.id, name).then(() => loadWorktrees(item.id))}>移除</Button>
+                      </div> : null}
+                    </div>;
+                  })}
+                  {worktreeDiffText ? <pre className="max-h-40 overflow-auto rounded bg-muted p-2 font-mono text-[11px]">{worktreeDiffText}</pre> : null}
+                </div>
+              ) : null}
               {networkWorkspace === item.id ? (
                 <div className="mt-2 flex gap-2">
                   <Input

@@ -9,5 +9,10 @@ record ModelUsageData(
         long completionTokens,
         long totalTokens,
         double estimatedCostUsd,
-        Instant lastUsedAt) {
+        Instant lastUsedAt,
+        long cachedPromptTokens) {
+    ModelUsageData(String modelId, long requestCount, long promptTokens, long completionTokens,
+                   long totalTokens, double estimatedCostUsd, Instant lastUsedAt) {
+        this(modelId, requestCount, promptTokens, completionTokens, totalTokens, estimatedCostUsd, lastUsedAt, 0);
+    }
 }

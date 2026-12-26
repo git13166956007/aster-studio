@@ -463,6 +463,8 @@ public final class ModelRegistry {
                     : promptTokens * profile.inputPricePerMillionTokens() / 1_000_000d)
                     + (profile.outputPricePerMillionTokens() == null ? 0
                     : completionTokens * profile.outputPricePerMillionTokens() / 1_000_000d);
+            int cachedPromptTokens = response == null || response.cachedPromptTokens() == null
+                    ? 0 : Math.max(0, response.cachedPromptTokens());
             ModelUsageData previous = usageStore.find(id);
             ModelUsageData next = new ModelUsageData(id,
                     (previous == null ? 0 : previous.requestCount()) + 1,
@@ -470,7 +472,8 @@ public final class ModelRegistry {
                     (previous == null ? 0 : previous.completionTokens()) + completionTokens,
                     (previous == null ? 0 : previous.totalTokens()) + totalTokens,
                     (previous == null ? 0 : previous.estimatedCostUsd()) + estimatedCost,
-                    Instant.now());
+                    Instant.now(),
+                    (previous == null ? 0 : previous.cachedPromptTokens()) + cachedPromptTokens);
             usageStore.save(next);
         } catch (Exception exception) {
             // Usage telemetry must not turn a successful model request into a failed request.

@@ -8,19 +8,29 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Locale;
+import io.github.git13166956007.aster.checkpoint.CheckpointService;
 import io.github.git13166956007.aster.hook.HookDecision;
 import io.github.git13166956007.aster.hook.HookEngine;
 import io.github.git13166956007.aster.hook.HookEvent;
 import io.github.git13166956007.aster.security.SecurityContext;
+import io.github.git13166956007.aster.workspace.WorkspaceRegistry;
+import java.nio.file.Path;
 
 public final class ToolRegistry {
     private final Map<String, RegisteredTool> tools = new LinkedHashMap<String, RegisteredTool>();
     private final ToolProfileStore profiles;
     private final ToolExecutionListener listener;
     private volatile HookEngine hookEngine;
+    private volatile CheckpointService checkpointService;
+    private volatile WorkspaceRegistry workspaceRegistry;
 
     public void setHookEngine(HookEngine hookEngine) {
         this.hookEngine = hookEngine;
+    }
+
+    public void setCheckpointService(CheckpointService checkpointService, WorkspaceRegistry workspaceRegistry) {
+        this.checkpointService = checkpointService;
+        this.workspaceRegistry = workspaceRegistry;
     }
 
     public ToolRegistry() {
@@ -289,14 +299,39 @@ public final class ToolRegistry {
             }
         }
         // Tool code is external work. Do not hold the registry lock while it runs.
+        CheckpointService.Snapshot beforeSnapshot = captureCheckpointBefore(name, arguments);
         try {
             String result = handler.execute(arguments);
+            if (beforeSnapshot != null) {
+                ToolExecutionContext.Context ctx = ToolExecutionContext.current();
+                checkpointService.recordAfter(ctx.runId(), ctx.workspaceId(), beforeSnapshot);
+            }
             if (hooks != null) hooks.evaluate(HookEvent.POST_TOOL_USE, name, arguments);
             notifyAllowed(name, arguments);
             return result;
         } catch (Exception exception) {
             notifyFailed(name, arguments, exception.getMessage());
             throw exception;
+        }
+    }
+
+    private CheckpointService.Snapshot captureCheckpointBefore(String toolName, JsonNode arguments) {
+        CheckpointService cp = this.checkpointService;
+        WorkspaceRegistry wsRegistry = this.workspaceRegistry;
+        if (cp == null || wsRegistry == null || arguments == null) return null;
+        if (!"workspace_write_file".equals(toolName) && !"patch_apply".equals(toolName)) return null;
+        ToolExecutionContext.Context ctx = ToolExecutionContext.current();
+        if (ctx == null || ctx.runId() == null || ctx.runId().isBlank()) return null;
+        String relPath = arguments.path("path").asText(null);
+        if (relPath == null || relPath.isBlank()) return null;
+        try {
+            var ws = ctx.workspaceId() != null ? wsRegistry.find(ctx.workspaceId()) : wsRegistry.active();
+            if (ws == null || ws.directory() == null || ws.directory().isBlank()) return null;
+            Path root = Path.of(ws.directory());
+            Path target = root.resolve(relPath).normalize();
+            return cp.captureBefore(root, target);
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

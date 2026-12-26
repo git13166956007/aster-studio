@@ -25,14 +25,15 @@ public final class MariaDbModelUsageStore implements ModelUsageStore {
         try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT model_id, request_count, prompt_tokens, completion_tokens, total_tokens, "
-                             + "estimated_cost_usd, last_used_at FROM aster_model_usage WHERE model_id=?")) {
+                             + "estimated_cost_usd, last_used_at, cached_prompt_tokens FROM aster_model_usage WHERE model_id=?")) {
             statement.setString(1, modelId);
             try (ResultSet rows = statement.executeQuery()) {
                 if (!rows.next()) return null;
                 Timestamp lastUsedAt = rows.getTimestamp("last_used_at");
                 return new ModelUsageData(rows.getString("model_id"), rows.getLong("request_count"),
                         rows.getLong("prompt_tokens"), rows.getLong("completion_tokens"), rows.getLong("total_tokens"),
-                        rows.getDouble("estimated_cost_usd"), lastUsedAt == null ? null : lastUsedAt.toInstant());
+                        rows.getDouble("estimated_cost_usd"), lastUsedAt == null ? null : lastUsedAt.toInstant(),
+                        rows.getLong("cached_prompt_tokens"));
             }
         }
     }
@@ -42,11 +43,11 @@ public final class MariaDbModelUsageStore implements ModelUsageStore {
         try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(
                      "INSERT INTO aster_model_usage (model_id, request_count, prompt_tokens, completion_tokens, "
-                             + "total_tokens, estimated_cost_usd, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                             + "total_tokens, estimated_cost_usd, last_used_at, cached_prompt_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                              + "ON DUPLICATE KEY UPDATE request_count=VALUES(request_count), "
                              + "prompt_tokens=VALUES(prompt_tokens), completion_tokens=VALUES(completion_tokens), "
                              + "total_tokens=VALUES(total_tokens), estimated_cost_usd=VALUES(estimated_cost_usd), "
-                             + "last_used_at=VALUES(last_used_at)")) {
+                             + "last_used_at=VALUES(last_used_at), cached_prompt_tokens=VALUES(cached_prompt_tokens)")) {
             statement.setString(1, usage.modelId());
             statement.setLong(2, usage.requestCount());
             statement.setLong(3, usage.promptTokens());
@@ -55,6 +56,7 @@ public final class MariaDbModelUsageStore implements ModelUsageStore {
             statement.setDouble(6, usage.estimatedCostUsd());
             if (usage.lastUsedAt() == null) statement.setNull(7, java.sql.Types.TIMESTAMP);
             else statement.setTimestamp(7, Timestamp.from(usage.lastUsedAt()));
+            statement.setLong(8, usage.cachedPromptTokens());
             statement.executeUpdate();
         }
     }
@@ -74,9 +76,14 @@ public final class MariaDbModelUsageStore implements ModelUsageStore {
                      "CREATE TABLE IF NOT EXISTS aster_model_usage (model_id VARCHAR(64) NOT NULL PRIMARY KEY, "
                              + "request_count BIGINT NOT NULL DEFAULT 0, prompt_tokens BIGINT NOT NULL DEFAULT 0, "
                              + "completion_tokens BIGINT NOT NULL DEFAULT 0, total_tokens BIGINT NOT NULL DEFAULT 0, "
-                             + "estimated_cost_usd DOUBLE NOT NULL DEFAULT 0, last_used_at TIMESTAMP(3) NULL) "
+                             + "estimated_cost_usd DOUBLE NOT NULL DEFAULT 0, last_used_at TIMESTAMP(3) NULL, "
+                             + "cached_prompt_tokens BIGINT NOT NULL DEFAULT 0) "
                              + "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")) {
             statement.executeUpdate();
+            try (PreparedStatement alter = connection.prepareStatement(
+                    "ALTER TABLE aster_model_usage ADD COLUMN IF NOT EXISTS cached_prompt_tokens BIGINT NOT NULL DEFAULT 0")) {
+                alter.executeUpdate();
+            }
         } catch (SQLException exception) {
             throw new IllegalStateException("failed to initialize model usage schema", exception);
         }

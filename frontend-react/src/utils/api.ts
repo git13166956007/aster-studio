@@ -210,7 +210,37 @@ export type ModelSummary = {
 };
 
 export type ModelUsage = { modelId: string; requestCount: number; promptTokens: number; completionTokens: number;
-  totalTokens: number; estimatedCostUsd: number; lastUsedAt?: string | null };
+  totalTokens: number; estimatedCostUsd: number; lastUsedAt?: string | null; cachedPromptTokens?: number };
+
+export type DualModelRoutingConfig = {
+  planningModelId?: string | null;
+  executionModelId?: string | null;
+  escalateToPlanningOnFailure?: boolean;
+};
+
+export type RunFileDiff = {
+  relativePath: string;
+  existedBefore: boolean;
+  addedLines: number;
+  removedLines: number;
+  unifiedDiff: string;
+};
+
+export type WorktreeInfo = {
+  path: string;
+  head?: string | null;
+  branch?: string | null;
+};
+
+export type TenantQuota = {
+  tenantId: string;
+  dailyTokenLimit: number;
+  dailyCostLimitUsd: number;
+  tokensUsedToday: number;
+  costUsedTodayUsd: number;
+  usageDate: string;
+  updatedAt?: string;
+};
 
 export type ToolSummary = {
   name: string;
@@ -596,6 +626,9 @@ export const api = {
     request<unknown>(`/api/v1/conversations/${id}`, { method: "DELETE" }),
 
   models: () => request<ModelSummary[]>("/api/v1/models"),
+  modelRouting: () => request<DualModelRoutingConfig>("/api/v1/models/routing"),
+  updateModelRouting: (body: DualModelRoutingConfig) =>
+    request<DualModelRoutingConfig>("/api/v1/models/routing", { method: "PUT", body: JSON.stringify(body) }),
   modelUsage: (id: string) => request<ModelUsage>(`/api/v1/models/${encodeURIComponent(id)}/usage`),
   createModel: (body: Json) => request<ModelSummary>("/api/v1/models", jsonBody(body)),
   updateModel: (id: string, body: Json) =>
@@ -738,6 +771,17 @@ export const api = {
       method: "DELETE",
     }),
   workspaceUsage: () => request<Record<string, number>>("/api/v1/workspaces/usage"),
+  worktrees: (workspaceId: string) =>
+    request<WorktreeInfo[]>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/worktrees`),
+  createWorktree: (workspaceId: string, taskName: string) =>
+    request<WorktreeInfo>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/worktrees`, jsonBody({ taskName })),
+  worktreeDiff: (workspaceId: string, name: string) =>
+    request<{ name: string; diff: string }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/worktrees/${encodeURIComponent(name)}/diff`),
+  removeWorktree: (workspaceId: string, name: string, deleteBranch = true) =>
+    request<unknown>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/worktrees/${encodeURIComponent(name)}?deleteBranch=${deleteBranch}`,
+      { method: "DELETE" }),
   teams: () => request<TeamSummary[]>("/api/v1/teams"),
   createTeam: (body: Json) => request<TeamSummary>("/api/v1/teams", jsonBody(body)),
   deleteTeam: (teamId: string) => request<unknown>(`/api/v1/teams/${encodeURIComponent(teamId)}`, { method: "DELETE" }),
@@ -813,6 +857,13 @@ export const api = {
   pendingApproval: (id: string) =>
     request<{ toolCallId?: string; toolName: string; arguments?: any }>(`/api/v1/runs/${id}/approval/pending`),
   runEvents: (id: string) => request<RunEventRecord[]>("/api/v1/runs/" + id + "/events"),
+  runDiff: (id: string) => request<RunFileDiff[]>(`/api/v1/runs/${encodeURIComponent(id)}/diff`),
+  rewindRun: (id: string) =>
+    request<{ runId: string; restoredFiles: string[]; deletedFiles: string[] }>(
+      `/api/v1/runs/${encodeURIComponent(id)}/rewind`, { method: "POST" }),
+  quota: () => request<TenantQuota>("/api/v1/quotas"),
+  updateQuota: (body: { dailyTokenLimit: number; dailyCostLimitUsd: number }) =>
+    request<TenantQuota>("/api/v1/quotas", { method: "PUT", body: JSON.stringify(body) }),
   runSnapshot: (id: string) => request<RunSnapshot>(`/api/v1/runs/${id}/snapshot`),
   subscribeRunEvents: (
     id: string,
