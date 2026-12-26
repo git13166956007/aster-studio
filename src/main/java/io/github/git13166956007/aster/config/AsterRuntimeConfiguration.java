@@ -259,6 +259,12 @@ public class AsterRuntimeConfiguration {
                 .trim().toLowerCase(java.util.Locale.ROOT);
         boolean enforceAuthentication = Boolean.parseBoolean(environment.getProperty(
                 "aster.security.enforce-authentication", "false"));
+        boolean requireDockerSandbox = Boolean.parseBoolean(environment.getProperty(
+                "aster.security.require-docker-sandbox", "false"));
+        if (requireDockerSandbox && !"docker".equals(mode)) {
+            throw new IllegalStateException(
+                    "aster.security.require-docker-sandbox=true requires Docker sandbox mode");
+        }
         if ("docker".equals(mode)) {
             String image = environment.getProperty("aster.tools.process.sandbox.image",
                     "debian@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db");
@@ -359,6 +365,13 @@ public class AsterRuntimeConfiguration {
     @Bean
     public TodoToolProvider todoToolProvider(ToolRegistry tools, ObjectMapper mapper, TodoStore todoStore) {
         TodoToolProvider provider = new TodoToolProvider(mapper, todoStore);
+        provider.register(tools);
+        return provider;
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.tool.AskUserToolProvider askUserToolProvider(ToolRegistry tools, ObjectMapper mapper) {
+        var provider = new io.github.git13166956007.aster.tool.AskUserToolProvider(mapper);
         provider.register(tools);
         return provider;
     }
@@ -802,8 +815,21 @@ public class AsterRuntimeConfiguration {
     @Bean
     public io.github.git13166956007.aster.attachment.AttachmentService attachmentService(
             Environment environment, ObjectMapper objectMapper) {
-        return new io.github.git13166956007.aster.attachment.AttachmentService(
-                Path.of(environment.getProperty("aster.uploads.directory", "uploads")), objectMapper);
+        Path root = Path.of(environment.getProperty("aster.uploads.directory", "uploads"));
+        String storageType = environment.getProperty("aster.security.storage.type", "local")
+                .trim().toLowerCase(java.util.Locale.ROOT);
+        io.github.git13166956007.aster.attachment.BlobStorage storage;
+        if ("s3".equals(storageType)) {
+            storage = new io.github.git13166956007.aster.attachment.S3CompatibleBlobStorage(
+                    environment.getProperty("aster.security.storage.s3-endpoint"),
+                    environment.getProperty("aster.security.storage.s3-region", "us-east-1"),
+                    environment.getProperty("aster.security.storage.s3-bucket"),
+                    environment.getProperty("aster.security.storage.s3-access-key"),
+                    environment.getProperty("aster.security.storage.s3-secret-key"));
+        } else {
+            storage = new io.github.git13166956007.aster.attachment.LocalBlobStorage(root);
+        }
+        return new io.github.git13166956007.aster.attachment.AttachmentService(root, storage, objectMapper);
     }
 
     @Bean
@@ -840,9 +866,18 @@ public class AsterRuntimeConfiguration {
     }
 
     @Bean(destroyMethod = "close")
-    public AgentLoop agentLoop(Scope runtimeScope, Environment environment, RunMetrics metrics) {
+    public AgentLoop agentLoop(Scope runtimeScope, Environment environment, RunMetrics metrics,
+                               io.github.git13166956007.aster.security.DlpService dlpService) {
         AgentLoop loop = new AgentLoop(runtimeScope, Integer.parseInt(environment.getProperty("aster.agent.max-turns", "8")));
         loop.setMetrics(metrics);
+        loop.setDlpService(dlpService);
+        boolean persistent = Boolean.parseBoolean(environment.getProperty("aster.persistence.enabled", "false"));
+        if (persistent) {
+            loop.setSessionApprovalStore(new io.github.git13166956007.aster.security.MariaDbSessionApprovalStore(
+                    environment.getProperty("aster.persistence.jdbc-url"),
+                    environment.getProperty("aster.persistence.username"),
+                    environment.getProperty("aster.persistence.password")));
+        }
         return loop;
     }
 
@@ -1058,12 +1093,16 @@ public class AsterRuntimeConfiguration {
             io.github.git13166956007.aster.hook.HookStore hookStore,
             AuditLogger auditLogger,
             ToolRegistry toolRegistry,
+            AgentLoop agentLoop,
+            ContextManager contextManager,
             Environment environment) {
         boolean allowPrivate = Boolean.parseBoolean(
                 environment.getProperty("aster.hooks.allow-private-webhooks", "false"));
         io.github.git13166956007.aster.hook.HookEngine engine =
                 new io.github.git13166956007.aster.hook.HookEngine(hookStore, auditLogger, allowPrivate);
         toolRegistry.setHookEngine(engine);
+        agentLoop.setHookEngine(engine);
+        contextManager.setHookEngine(engine);
         return engine;
     }
 
@@ -1161,8 +1200,19 @@ public class AsterRuntimeConfiguration {
     }
 
     @Bean
+    public io.github.git13166956007.aster.quota.ScopedQuotaStore scopedQuotaStore(Environment environment) {
+        boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.persistence.enabled", "false"));
+        if (!enabled) return new io.github.git13166956007.aster.quota.InMemoryScopedQuotaStore();
+        return new io.github.git13166956007.aster.quota.MariaDbScopedQuotaStore(
+                environment.getProperty("aster.persistence.jdbc-url"),
+                environment.getProperty("aster.persistence.username"),
+                environment.getProperty("aster.persistence.password"));
+    }
+
+    @Bean
     public io.github.git13166956007.aster.quota.TenantQuotaService tenantQuotaService(
-            io.github.git13166956007.aster.quota.TenantQuotaStore tenantQuotaStore) {
-        return new io.github.git13166956007.aster.quota.TenantQuotaService(tenantQuotaStore);
+            io.github.git13166956007.aster.quota.TenantQuotaStore tenantQuotaStore,
+            io.github.git13166956007.aster.quota.ScopedQuotaStore scopedQuotaStore) {
+        return new io.github.git13166956007.aster.quota.TenantQuotaService(tenantQuotaStore, scopedQuotaStore);
     }
 }

@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { dateTime } from "@/components/RunPresentation";
-import { api, type ModelSummary, type ModelUsage, type RunSummary, type TenantQuota } from "@/utils/api";
+import { api, type ModelSummary, type ModelUsage, type QuotaBreakdown, type RunSummary, type ScopedQuota, type TenantQuota } from "@/utils/api";
 
 type UsageRow = { model: ModelSummary; usage?: ModelUsage; error?: string };
 const number = (value: number) => new Intl.NumberFormat("zh-CN").format(value);
@@ -14,6 +14,11 @@ export default function MetricsView() {
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [rows, setRows] = useState<UsageRow[]>([]);
   const [quota, setQuota] = useState<TenantQuota | null>(null);
+  const [breakdown, setBreakdown] = useState<QuotaBreakdown | null>(null);
+  const [scopeTypeDraft, setScopeTypeDraft] = useState<"WORKSPACE" | "USER">("WORKSPACE");
+  const [scopeIdDraft, setScopeIdDraft] = useState("");
+  const [scopeTokenDraft, setScopeTokenDraft] = useState("0");
+  const [scopeCostDraft, setScopeCostDraft] = useState("0");
   const [tokenLimitDraft, setTokenLimitDraft] = useState("0");
   const [costLimitDraft, setCostLimitDraft] = useState("0");
   const [savingQuota, setSavingQuota] = useState(false);
@@ -23,10 +28,11 @@ export default function MetricsView() {
   const load = useCallback(async () => {
     setError("");
     try {
-      const [runItems, models, quotaData] = await Promise.all([
+      const [runItems, models, quotaData, breakdownData] = await Promise.all([
         api.runs(),
         api.models(),
         api.quota().catch(() => null),
+        api.quotaBreakdown().catch(() => null),
       ]);
       setRuns(runItems);
       if (quotaData) {
@@ -34,6 +40,7 @@ export default function MetricsView() {
         setTokenLimitDraft(String(quotaData.dailyTokenLimit ?? 0));
         setCostLimitDraft(String(quotaData.dailyCostLimitUsd ?? 0));
       }
+      setBreakdown(breakdownData);
       setRows(await Promise.all(models.map(async (model) => {
         try { return { model, usage: await api.modelUsage(model.id) }; }
         catch { return { model, error: "用量加载失败" }; }
@@ -41,6 +48,30 @@ export default function MetricsView() {
     } catch (e) { setError(e instanceof Error ? e.message : "无法加载统计数据"); }
     finally { setLoading(false); }
   }, []);
+  const saveScopedQuota = async () => {
+    if (!scopeIdDraft.trim()) return;
+    setSavingQuota(true);
+    setQuotaNotice("");
+    setError("");
+    try {
+      const body = {
+        dailyTokenLimit: Math.max(0, Math.floor(Number(scopeTokenDraft) || 0)),
+        dailyCostLimitUsd: Math.max(0, Number(scopeCostDraft) || 0),
+      };
+      if (scopeTypeDraft === "WORKSPACE") {
+        await api.updateWorkspaceQuota(scopeIdDraft.trim(), body);
+      } else {
+        await api.updateUserQuota(scopeIdDraft.trim(), body);
+      }
+      setScopeIdDraft("");
+      setQuotaNotice("子级配额已保存。");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存子级配额失败");
+    } finally {
+      setSavingQuota(false);
+    }
+  };
   const saveQuota = async () => {
     setSavingQuota(true);
     setQuotaNotice("");
@@ -108,6 +139,67 @@ export default function MetricsView() {
               </div>
             </div>
           </div>
+
+          {breakdown && (
+            <div className="mt-4 rounded-lg border bg-card p-5">
+              <h3 className="font-semibold">三级配额与用量明细（租户 → 工作区 → 用户）</h3>
+              <p className="mt-1 text-xs text-muted-foreground">按工作区或用户设置每日上限（0 表示不限）；超额将在调用模型前自动拦截。</p>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end">
+                <label className="block space-y-1 text-xs">
+                  <span className="text-muted-foreground">层级</span>
+                  <select
+                    value={scopeTypeDraft}
+                    onChange={(e) => setScopeTypeDraft(e.target.value as "WORKSPACE" | "USER")}
+                    className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                  >
+                    <option value="WORKSPACE">工作区</option>
+                    <option value="USER">用户</option>
+                  </select>
+                </label>
+                <label className="block space-y-1 text-xs">
+                  <span className="text-muted-foreground">ID（工作区 ID 或用户 ID）</span>
+                  <Input value={scopeIdDraft} onChange={(e) => setScopeIdDraft(e.target.value)} placeholder="如 default 或 alice" />
+                </label>
+                <label className="block space-y-1 text-xs">
+                  <span className="text-muted-foreground">每日 Token 上限</span>
+                  <Input type="number" min={0} step={1000} value={scopeTokenDraft} onChange={(e) => setScopeTokenDraft(e.target.value)} />
+                </label>
+                <label className="block space-y-1 text-xs">
+                  <span className="text-muted-foreground">每日费用上限（USD）</span>
+                  <Input type="number" min={0} step={0.1} value={scopeCostDraft} onChange={(e) => setScopeCostDraft(e.target.value)} />
+                </label>
+                <Button size="sm" disabled={savingQuota || !scopeIdDraft.trim()} onClick={() => void saveScopedQuota()}>设置配额</Button>
+              </div>
+              <div className="mt-4 grid gap-4 md:grid-cols-2">
+                {(["工作区", "用户"] as const).map((label) => {
+                  const list: ScopedQuota[] = label === "工作区" ? breakdown.workspaces : breakdown.users;
+                  return (
+                    <div key={label} className="overflow-x-auto rounded-md border">
+                      <div className="border-b bg-muted/40 px-3 py-2 text-xs font-medium text-muted-foreground">{label}级明细（{list.length}）</div>
+                      <table className="w-full text-left text-xs">
+                        <tbody className="divide-y">
+                          {list.map((item) => (
+                            <tr key={`${item.scopeType}-${item.scopeId}`}>
+                              <td className="px-3 py-2 font-mono">{item.scopeId}</td>
+                              <td className="px-3 py-2 tabular-nums">
+                                {number(item.tokensUsedToday)}{item.dailyTokenLimit > 0 ? ` / ${number(item.dailyTokenLimit)}` : " tok"}
+                              </td>
+                              <td className="px-3 py-2 tabular-nums">
+                                {money(item.costUsedTodayUsd)}{item.dailyCostLimitUsd > 0 ? ` / ${money(item.dailyCostLimitUsd)}` : ""}
+                              </td>
+                            </tr>
+                          ))}
+                          {list.length === 0 && (
+                            <tr><td colSpan={3} className="px-3 py-4 text-center text-muted-foreground">暂无{label}用量记录</td></tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
       )}
     </>}

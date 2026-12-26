@@ -119,7 +119,7 @@ public final class MariaDbAgentProfileStore implements AgentProfileStore {
     }
 
     private Connection connection() throws SQLException {
-        return DriverManager.getConnection(jdbcUrl, username, password);
+        return io.github.git13166956007.aster.persistence.MariaDbConnectionPool.getConnection(jdbcUrl, username, password);
     }
 
     private static void addColumn(Connection connection, String definition) throws SQLException {

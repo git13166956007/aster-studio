@@ -56,7 +56,7 @@ public final class MariaDbSubAgentProfileStore implements SubAgentProfileStore {
              PreparedStatement statement = connection.prepareStatement(
                      "INSERT INTO aster_sub_agent_profile "
                              + "(id, name, mode, model_id, system_prompt, max_turns, allowed_tools, skill_ids, enabled, "
-                             + "max_tool_calls, timeout_seconds, max_depth, priority, cost_weight, max_concurrent_runs, capability_tags, permissions_json) "
+                             + "max_tool_calls, timeout_seconds, max_depth, priority, cost_weight, max_concurrent_runs, capability_tags, permissions_json, tenant_id) "
                              + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name=VALUES(name), "
                              + "mode=VALUES(mode), model_id=VALUES(model_id), system_prompt=VALUES(system_prompt), "
                              + "max_turns=VALUES(max_turns), allowed_tools=VALUES(allowed_tools), skill_ids=VALUES(skill_ids), "
@@ -136,7 +136,7 @@ public final class MariaDbSubAgentProfileStore implements SubAgentProfileStore {
     }
 
     private Connection connection() throws SQLException {
-        return DriverManager.getConnection(jdbcUrl, username, password);
+        return io.github.git13166956007.aster.persistence.MariaDbConnectionPool.getConnection(jdbcUrl, username, password);
     }
 
     private static String join(List<String> values) {

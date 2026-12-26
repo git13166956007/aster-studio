@@ -46,12 +46,19 @@ export default function RunsView() {
     return () => { active = false; };
   }, [selected]);
 
-  async function rewind(id: string) {
-    if (!window.confirm("确认将本次运行修改/创建的工作区文件回滚到执行前状态吗？")) return;
+  async function rewind(id: string, filePath?: string) {
+    const prompt = filePath
+      ? `确认将文件 ${filePath} 回滚到本次运行执行前状态吗？`
+      : "确认将本次运行修改/创建的工作区文件回滚到执行前状态吗？";
+    if (!window.confirm(prompt)) return;
     setDiffNotice("");
     try {
-      const res = await api.rewindRun(id);
-      setDiffNotice(`已回滚：恢复 ${res.restoredFiles.length} 个文件，删除 ${res.deletedFiles.length} 个新建文件。`);
+      const res = await api.rewindRun(id, filePath);
+      setDiffNotice(
+        filePath
+          ? `已回滚文件 ${filePath}（恢复 ${res.restoredFiles.length}，删除 ${res.deletedFiles.length}）。`
+          : `已回滚：恢复 ${res.restoredFiles.length} 个文件，删除 ${res.deletedFiles.length} 个新建文件。`,
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : "回滚失败");
     }
@@ -106,6 +113,19 @@ export default function RunsView() {
                   {!d.existedBefore ? <span className="text-emerald-700">新建</span> : null}
                   <span className="ml-auto text-emerald-700">+{d.addedLines}</span>
                   <span className="text-red-700">-{d.removedLines}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void rewind(item.id, d.relativePath);
+                    }}
+                  >
+                    回滚此文件
+                  </Button>
                 </summary>
                 <pre className="max-h-64 overflow-auto border-t bg-muted/30 p-3 font-mono text-[11px] leading-5">{d.unifiedDiff}</pre>
               </details>)}</div>

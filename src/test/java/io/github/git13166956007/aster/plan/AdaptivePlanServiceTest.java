@@ -289,4 +289,22 @@ class AdaptivePlanServiceTest {
         assertEquals(false, candidate.available());
         org.junit.jupiter.api.Assertions.assertTrue(candidate.reasons().contains("model unavailable"));
     }
+
+    @Test
+    void defaultsMaxConcurrencyToFourAndRespectsExplicitOne() throws Exception {
+        ChatModel model = (messages, definitions) -> new ModelResponse(
+                "{\"title\":\"Parallel\",\"goal\":\"Test\",\"steps\":["
+                        + "{\"title\":\"S1\",\"instruction\":\"First\",\"dependsOn\":[]},"
+                        + "{\"title\":\"S2\",\"instruction\":\"Second\",\"dependsOn\":[]}]}",
+                List.of(), "stop");
+        AdaptivePlanService service = new AdaptivePlanService(AgentTestSupport.loop(model, new ToolRegistry(), 2),
+                new PlanRegistry(new InMemoryPlanStore()),
+                new SubAgentProfileRegistry(new InMemorySubAgentProfileStore(), 8), new ObjectMapper());
+
+        Plan defaultPlan = service.create("Test", null, null, null, false, 4);
+        Plan serialPlan = service.create("Test", null, null, null, false, 4, 1);
+
+        assertEquals(4, defaultPlan.maxConcurrency());
+        assertEquals(1, serialPlan.maxConcurrency());
+    }
 }

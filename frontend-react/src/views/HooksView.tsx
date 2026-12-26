@@ -99,7 +99,9 @@ export default function HooksView() {
                 <option value="PRE_TOOL_USE">PRE_TOOL_USE（调用前）</option>
                 <option value="POST_TOOL_USE">POST_TOOL_USE（调用后）</option>
                 <option value="ON_APPROVAL">ON_APPROVAL（审批时）</option>
-                <option value="ON_STOP">ON_STOP（结束时）</option>
+                <option value="ON_STOP">ON_STOP（结束前校验）</option>
+                <option value="PRE_COMPACT">PRE_COMPACT（压缩前）</option>
+                <option value="SESSION_START">SESSION_START（会话开始）</option>
               </select>
             </div>
             <div className="space-y-1">

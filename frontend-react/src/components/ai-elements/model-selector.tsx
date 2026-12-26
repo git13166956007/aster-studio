@@ -26,9 +26,9 @@ export function ModelSelector({ models, modelId, onModelChange, className }: Mod
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button type="button" aria-label={`选择模型：${selectedName}`}
-            className="flex h-9 min-w-0 max-w-44 items-center gap-1.5 rounded-full border bg-background px-3 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+            className="flex h-7 min-w-0 max-w-44 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
             <span className="truncate">{selectedName}</span>
-            <ChevronDown className="size-3.5 shrink-0" />
+            <ChevronDown className="size-3 shrink-0 opacity-70" />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="start" sideOffset={8}

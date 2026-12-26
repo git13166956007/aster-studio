@@ -23,10 +23,16 @@ public final class AttachmentService {
     private static final long MAX_TEXT_BYTES = 256L * 1024;
     private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "md", "markdown", "json", "csv", "tsv", "xml", "yaml", "yml", "log", "java", "py", "js", "ts", "tsx", "jsx", "css", "html", "sql", "sh", "properties");
     private final Path root;
+    private final BlobStorage storage;
     private final ObjectMapper mapper;
 
     public AttachmentService(Path root, ObjectMapper mapper) {
+        this(root, new LocalBlobStorage(root), mapper);
+    }
+
+    public AttachmentService(Path root, BlobStorage storage, ObjectMapper mapper) {
         this.root = root.toAbsolutePath().normalize();
+        this.storage = storage == null ? new LocalBlobStorage(this.root) : storage;
         this.mapper = mapper;
         try { Files.createDirectories(this.root); } catch (IOException e) { throw new IllegalStateException("cannot create upload directory", e); }
     }
@@ -58,15 +64,14 @@ public final class AttachmentService {
         }
         String id = UUID.randomUUID().toString();
         ChatAttachment attachment = new ChatAttachment(id, name, type, data.length);
-        Path dir = tenantDir();
-        Files.createDirectories(dir);
-        Path bytes = dir.resolve(id + ".bin");
-        Path meta = dir.resolve(id + ".json");
+        String bytesKey = storageKey(id, ".bin");
+        String metaKey = storageKey(id, ".json");
         try {
-            Files.write(bytes, data);
-            mapper.writeValue(meta.toFile(), new StoredAttachment(conversationId, attachment));
+            storage.put(bytesKey, data, type);
+            byte[] metaBytes = mapper.writeValueAsBytes(new StoredAttachment(conversationId, attachment));
+            storage.put(metaKey, metaBytes, "application/json");
         } catch (Exception failure) {
-            Files.deleteIfExists(bytes); Files.deleteIfExists(meta);
+            try { storage.delete(bytesKey); storage.delete(metaKey); } catch (Exception ignored) { }
             if (failure instanceof IOException io) throw io;
             throw new IOException("failed to store attachment", failure);
         }
@@ -86,9 +91,20 @@ public final class AttachmentService {
         return List.copyOf(result);
     }
 
+    public List<ChatAttachment> copyToConversation(String targetConversationId, List<ChatAttachment> sourceAttachments)
+            throws IOException {
+        if (sourceAttachments == null || sourceAttachments.isEmpty()) return List.of();
+        List<ChatAttachment> copied = new ArrayList<>(sourceAttachments.size());
+        for (ChatAttachment attachment : sourceAttachments) {
+            byte[] data = read(attachment.fileId());
+            copied.add(save(targetConversationId, attachment.name(), attachment.contentType(), data));
+        }
+        return List.copyOf(copied);
+    }
+
     public ChatAttachment describe(String id) throws IOException { return metadata(id).attachment(); }
     public String conversationId(String id) throws IOException { return metadata(id).conversationId(); }
-    public byte[] read(String id) throws IOException { metadata(id); return Files.readAllBytes(path(id, ".bin")); }
+    public byte[] read(String id) throws IOException { metadata(id); return storage.get(storageKey(id, ".bin")); }
     public String dataUrl(ChatAttachment attachment) throws IOException {
         StoredAttachment stored = metadata(attachment.fileId());
         if (!stored.attachment().equals(attachment) || !attachment.image()) throw new IllegalArgumentException("无效的图片附件");
@@ -101,18 +117,19 @@ public final class AttachmentService {
     }
 
     private StoredAttachment metadata(String id) throws IOException {
-        Path metadata = path(id, ".json");
-        if (!Files.isRegularFile(metadata) || !Files.isRegularFile(path(id, ".bin"))) throw new IllegalArgumentException("附件不存在或不可访问");
-        return mapper.readValue(metadata.toFile(), StoredAttachment.class);
+        String metaKey = storageKey(id, ".json");
+        String binKey = storageKey(id, ".bin");
+        if (!storage.exists(metaKey) || !storage.exists(binKey)) throw new IllegalArgumentException("附件不存在或不可访问");
+        return mapper.readValue(storage.get(metaKey), StoredAttachment.class);
     }
-    private Path path(String id, String suffix) {
+    private String storageKey(String id, String suffix) {
         try { UUID.fromString(id); } catch (RuntimeException e) { throw new IllegalArgumentException("无效的附件 ID", e); }
-        return tenantDir().resolve(id + suffix);
+        return tenantHash() + "/" + id + suffix;
     }
-    private Path tenantDir() {
+    private String tenantHash() {
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(TenantContext.get().getBytes(StandardCharsets.UTF_8));
-            return root.resolve(HexFormat.of().formatHex(hash));
+            return HexFormat.of().formatHex(hash);
         } catch (Exception e) { throw new IllegalStateException(e); }
     }
     private static String decodeText(byte[] data) {

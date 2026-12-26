@@ -17,7 +17,7 @@ public final class MariaDbIdentitySchema {
             Map.entry("aster_agent_profile", List.of("tenant_id")),
             Map.entry("aster_sub_agent_profile", List.of("tenant_id")),
             Map.entry("aster_sub_agent_session", List.of("tenant_id")),
-            Map.entry("aster_conversation", List.of("tenant_id")),
+            Map.entry("aster_conversation", List.of("tenant_id", "owner_user_id")),
             Map.entry("aster_event_journal", List.of("tenant_id")),
             Map.entry("aster_mcp_server", List.of("tenant_id")),
             Map.entry("aster_memory", List.of("tenant_id", "namespace", "subject_key")),

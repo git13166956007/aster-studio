@@ -6,12 +6,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageHeader } from "@/components/PageHeader";
 import { dateTime } from "@/components/RunPresentation";
-import { api, type ApiKeyRecord, type AuthMe } from "@/utils/api";
+import { api, type ApiKeyRecord, type AuthMe, type DlpPolicy, type TenantUser } from "@/utils/api";
 import { clearAuthToken, getAuthToken, setAuthToken } from "@/utils/auth";
 
 export default function SecurityView() {
   const [me, setMe] = useState<AuthMe | null>(null);
   const [keys, setKeys] = useState<ApiKeyRecord[]>([]);
+  const [users, setUsers] = useState<TenantUser[]>([]);
+  const [dlp, setDlp] = useState<DlpPolicy | null>(null);
+  const [dlpPatternsText, setDlpPatternsText] = useState("");
   const [tokenInput, setTokenInput] = useState(() => getAuthToken());
   const [newUserId, setNewUserId] = useState("");
   const [newRoles, setNewRoles] = useState("user");
@@ -20,20 +23,57 @@ export default function SecurityView() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const isAdmin = Boolean(me?.isAdmin || me?.roles?.some((r) => ["admin", "tenant_admin", "super_admin"].includes(r)));
+
   const load = useCallback(async () => {
     setError("");
     try {
       const profile = await api.authMe();
       setMe(profile);
-      if (profile.roles?.includes("admin")) {
-        setKeys(await api.apiKeys());
+      const admin = Boolean(profile.isAdmin || profile.roles?.some((r) => ["admin", "tenant_admin", "super_admin"].includes(r)));
+      if (admin) {
+        const [keyList, userList, policy] = await Promise.all([
+          api.apiKeys(),
+          api.authUsers().catch(() => []),
+          api.dlpPolicy().catch(() => null),
+        ]);
+        setKeys(keyList);
+        setUsers(userList);
+        if (policy) {
+          setDlp(policy);
+          setDlpPatternsText((policy.customPatterns || []).join("\n"));
+        }
       } else {
         setKeys([]);
+        setUsers([]);
+        setDlp(await api.dlpPolicy().catch(() => null));
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "无法获取当前身份信息");
     }
   }, []);
+
+  async function saveDlpPolicy() {
+    if (!dlp) return;
+    setBusy(true);
+    setError("");
+    try {
+      const customPatterns = dlpPatternsText.split("\n").map((line) => line.trim()).filter(Boolean);
+      const saved = await api.updateDlpPolicy({
+        mode: dlp.mode,
+        detectSecrets: dlp.detectSecrets,
+        detectPii: dlp.detectPii,
+        customPatterns,
+      });
+      setDlp(saved);
+      setDlpPatternsText((saved.customPatterns || []).join("\n"));
+      setNotice("DLP 内容安全策略已保存");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存 DLP 策略失败");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     void load();
@@ -136,13 +176,14 @@ export default function SecurityView() {
           </div>
         </section>
 
-        {me?.roles?.includes("admin") ? (
-          <section className="rounded-lg border bg-card p-5">
+        {isAdmin ? (
+          <section className="space-y-6">
+          <div className="rounded-lg border bg-card p-5">
             <div className="flex items-center gap-2 font-medium">
               <KeyRound className="size-4 text-muted-foreground" />
-              租户 API Key 管理
+              租户 API Key 与多级角色管理
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">签发后的密钥仅以 SHA-256 哈希存储，明文仅在创建时展示一次。</p>
+            <p className="mt-1 text-xs text-muted-foreground">签发后的密钥仅以 SHA-256 哈希存储，明文仅在创建时展示一次。支持角色：user / workspace_admin / auditor / tenant_admin / admin / super_admin。</p>
 
             {createdKey ? (
               <div className="mt-4 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
@@ -184,6 +225,18 @@ export default function SecurityView() {
                   value={newRoles}
                   onChange={(e) => setNewRoles(e.target.value)}
                 />
+                <div className="flex flex-wrap gap-1 pt-1">
+                  {["user", "workspace_admin", "auditor", "tenant_admin", "admin"].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="rounded border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted"
+                      onClick={() => setNewRoles(preset)}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
               </div>
               <Button type="submit" disabled={busy || !newUserId.trim()}>
                 <Plus className="size-4" />签发密钥
@@ -231,6 +284,72 @@ export default function SecurityView() {
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {dlp ? (
+            <div className="rounded-lg border bg-card p-5">
+              <div className="font-medium">DLP 数据防泄露策略</div>
+              <p className="mt-1 text-xs text-muted-foreground">在消息发往外部模型前及工具输出回传前检测密钥、身份证、手机号、邮箱与自定义正则。</p>
+              <div className="mt-4 grid gap-4 sm:grid-cols-3">
+                <label className="block space-y-1 text-sm">
+                  <span className="text-muted-foreground">处置模式</span>
+                  <select
+                    value={dlp.mode}
+                    onChange={(e) => setDlp({ ...dlp, mode: e.target.value as DlpPolicy["mode"] })}
+                    className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                  >
+                    <option value="OFF">关闭（OFF）</option>
+                    <option value="REDACT">自动脱敏（REDACT）</option>
+                    <option value="BLOCK">直接拦截（BLOCK）</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-2 pt-6 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={dlp.detectSecrets}
+                    onChange={(e) => setDlp({ ...dlp, detectSecrets: e.target.checked })}
+                  />
+                  检测密钥（API Key / AWS Key / 私钥）
+                </label>
+                <label className="flex items-center gap-2 pt-6 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={dlp.detectPii}
+                    onChange={(e) => setDlp({ ...dlp, detectPii: e.target.checked })}
+                  />
+                  检测个人信息（身份证 / 手机 / 邮箱 / 银行卡）
+                </label>
+              </div>
+              <div className="mt-4 space-y-1">
+                <Label htmlFor="dlp-custom-patterns">自定义敏感正则（每行一条）</Label>
+                <textarea
+                  id="dlp-custom-patterns"
+                  rows={3}
+                  value={dlpPatternsText}
+                  onChange={(e) => setDlpPatternsText(e.target.value)}
+                  placeholder="例如：CONFIDENTIAL-[0-9]{6}"
+                  className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs outline-none focus:ring-2 focus:ring-ring/30"
+                />
+              </div>
+              <div className="mt-4">
+                <Button size="sm" disabled={busy} onClick={() => void saveDlpPolicy()}>保存 DLP 策略</Button>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="rounded-lg border bg-card p-5">
+            <div className="font-medium">租户成员目录（{users.length}）</div>
+            <p className="mt-1 text-xs text-muted-foreground">基于当前租户已签发 API Key 汇总的成员与角色。</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {users.map((u) => (
+                <div key={u.userId} className="flex items-center gap-1.5 rounded-md border bg-muted/30 px-2.5 py-1 text-xs">
+                  <span className="font-mono font-medium">{u.userId}</span>
+                  <span className="text-muted-foreground">({u.roles.join(", ") || "user"})</span>
+                </div>
+              ))}
+              {users.length === 0 ? <span className="text-xs text-muted-foreground">暂无成员记录</span> : null}
+            </div>
+          </div>
           </section>
         ) : null}
       </div>

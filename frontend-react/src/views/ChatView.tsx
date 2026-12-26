@@ -36,10 +36,12 @@ import { restoreRunErrors } from "@/utils/restore-run-errors";
 import { parseToolEvent } from "@/utils/tool-events";
 import { prepareMessageDraft } from "@/utils/message-actions";
 import { agentMode, type AgentMode } from "@/utils/agent-mode";
+import { loadQueue, saveQueue } from "@/utils/message-queue";
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 import {
   completeToolStep,
   nextMessageId,
+  pendingAskUser,
   projectRunEvents,
   publishedArtifacts,
   stopReasoning,
@@ -53,9 +55,12 @@ import {
   ApprovalCard,
   ArtifactDrawer,
   ArtifactList,
+  AskUserCard,
   CopyMessageAction,
+  InlineDiffReviewCard,
   ProcessBlock,
   ReplayProcessBlock,
+  SubAgentTreeCard,
 } from "@/components/chat/ChatMessageParts";
 
 export { ApprovalCard };
@@ -85,6 +90,9 @@ export default function ChatView() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [tools, setTools] = useState<ToolSummary[]>([]);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<string[]>([]);
+  const dequeuingRef = useRef(false);
   const [modelId, setModelId] = useState("");
   const [agentId, setAgentId] = useState("");
   const [modeOverride, setModeOverride] = useState<AgentMode | null>(null);
@@ -127,6 +135,41 @@ export default function ChatView() {
     });
     return () => { cancelled = true; };
   }, [conversationId, modelId, contextKey, status, contextRevision]);
+
+  useEffect(() => {
+    setQueuedMessages(loadQueue(selectedConversationId));
+    dequeuingRef.current = false;
+  }, [selectedConversationId]);
+
+  useEffect(() => {
+    saveQueue(selectedConversationId, queuedMessages);
+  }, [selectedConversationId, queuedMessages]);
+
+  useEffect(() => {
+    if (status !== "ready" || approval || queuedMessages.length === 0 || dequeuingRef.current) return;
+    dequeuingRef.current = true;
+    const [next, ...rest] = queuedMessages;
+    setQueuedMessages(rest);
+    void send(next).finally(() => {
+      dequeuingRef.current = false;
+    });
+  }, [status, approval, queuedMessages]);
+
+  const handleSearchFiles = useCallback((query: string) => {
+    void api.workspaceFiles(query, undefined, 30).then((items) => {
+      setWorkspaceFiles(items);
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.workspaceFiles("", undefined, 30).then((items) => {
+      if (!cancelled) setWorkspaceFiles(items);
+    }).catch(() => {
+      if (!cancelled) setWorkspaceFiles([]);
+    });
+    return () => { cancelled = true; };
+  }, [conversationId]);
 
   const refreshTodos = useCallback(async (id: string) => {
     if (todoScope.current !== id) return;
@@ -680,7 +723,10 @@ export default function ChatView() {
             }
             if (data?.questionEventId) setMessages((items) => items.map((item) =>
               item.id === userMessageId ? { ...item, eventId: data.questionEventId, runId: data.runId || item.runId } : item));
-            if (data?.runId) activeRunId.current = data.runId;
+            if (data?.runId) {
+              activeRunId.current = data.runId;
+              patch((message) => ({ ...message, runId: data.runId }));
+            }
             return;
           }
           if (event === "reasoning_delta") {
@@ -807,6 +853,9 @@ export default function ChatView() {
             }
             lastRunId.current = data?.runId || lastRunId.current;
             activeRunId.current = data.runId || activeRunId.current;
+            if (data?.runId) {
+              patch((message) => ({ ...message, runId: data.runId || message.runId }));
+            }
             setStatus("ready");
             return;
           }
@@ -837,6 +886,7 @@ export default function ChatView() {
       setStatus("ready");
     } catch (requestError) {
       if (conversationGeneration.current !== streamGeneration) return;
+      if ((requestError as { name?: string })?.name === "AbortError") return;
       if (requestError instanceof StreamInterruptedError && targetConversationId && (!retrySource || retryAccepted)
           && await recoverInterruptedRun(targetConversationId, requestId, streamGeneration)) return;
       if (retrySource && !retryAccepted) {
@@ -1141,7 +1191,7 @@ export default function ChatView() {
 
   return (
     <div className="flex size-full overflow-hidden">
-    <div className="relative flex min-w-0 flex-1 flex-col divide-y overflow-hidden">
+    <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
       <Conversation>
         <ConversationContent className="mx-auto w-full max-w-3xl">
           {messages.length === 0 ? (
@@ -1180,6 +1230,20 @@ export default function ChatView() {
                       )
                     ) : null}
                     {item.role === "assistant" && item.steps?.length ? <RecordedFileTree steps={item.steps} /> : null}
+                    {item.role === "assistant" && item.runId ? (
+                      <SubAgentTreeCard
+                        runId={item.runId}
+                        running={isLoading}
+                        onRootTerminal={isLoading && conversationId ? () => {
+                          activeStream.current?.abort();
+                          activeStream.current = null;
+                          void recoverInterruptedRun(conversationId, item.runId!, conversationGeneration.current);
+                        } : undefined}
+                      />
+                    ) : null}
+                    {item.role === "assistant" && !isLoading && item.runId ? (
+                      <InlineDiffReviewCard runId={item.runId} />
+                    ) : null}
                     {item.content ? (
                       <MessageContent className={item.error ? "text-destructive" : undefined}>
                         <MessageResponse
@@ -1203,8 +1267,8 @@ export default function ChatView() {
                         onClick={() => prepareMessage(item)}><Pencil /></MessageAction>
                     </MessageActions> : null}
                     {item.role === "assistant" && !isLoading && (item.content || priorUserMessage) ? <MessageActions>
-                      {item.content ? <CopyMessageAction content={item.content} role="assistant" /> : null}
-                      {item.content ? (
+                      {item.content && !item.error ? <CopyMessageAction content={item.content} role="assistant" /> : null}
+                      {item.content && !item.error ? (
                         <MessageAction
                           tooltip="侧栏预览"
                           label="侧栏预览"
@@ -1233,6 +1297,18 @@ export default function ChatView() {
                           setDraft((current) => current.trim() ? current : "请按照上面的计划开始执行。");
                         }}>切换到 Build</Button></div>
                       ) : null}
+                    {item.role === "assistant" && index === messages.length - 1 && status === "ready" && !approval
+                      ? (() => {
+                        const askPrompt = pendingAskUser(item.steps);
+                        return askPrompt ? (
+                          <AskUserCard
+                            prompt={askPrompt}
+                            disabled={status !== "ready"}
+                            onSubmit={(answer) => void send(answer)}
+                          />
+                        ) : null;
+                      })()
+                      : null}
                   </div>
                 </Message>
                 {index === lastUserIndex ? todoChecklist : null}
@@ -1280,6 +1356,45 @@ export default function ChatView() {
         uploading={uploading}
         onUpload={(files) => { setMessageActionNotice(""); void uploadFiles(files); }}
         onRemoveAttachment={(fileId) => { setMessageActionNotice(""); setAttachments((items) => items.filter((item) => item.fileId !== fileId)); }}
+        workspaceFiles={workspaceFiles}
+        onSearchFiles={handleSearchFiles}
+        onSteer={(msg) => {
+          const runId = activeRunId.current;
+          if (!runId) return;
+          void api.steerRun(runId, msg).then(() => {
+            setDraft("");
+            setMessageActionNotice("已发送中途纠偏指令");
+          }).catch((err) => {
+            setError(err instanceof Error ? err.message : "发送纠偏指令失败");
+          });
+        }}
+        onNewChat={() => setSearchParams({})}
+        queuedMessages={queuedMessages}
+        onQueue={(msg) => {
+          setQueuedMessages((prev) => [...prev, msg]);
+          setDraft("");
+          setMessageActionNotice("已加入队列，当前任务完成后自动发送");
+        }}
+        onRemoveQueued={(idx) => setQueuedMessages((prev) => prev.filter((_, i) => i !== idx))}
+        onEditQueued={(idx) => {
+          const item = queuedMessages[idx];
+          if (item == null) return;
+          setQueuedMessages((prev) => prev.filter((_, i) => i !== idx));
+          setDraft(item);
+          setMessageActionNotice("");
+          requestAnimationFrame(() => composerInputRef.current?.focus());
+        }}
+        onSteerQueued={(idx) => {
+          const item = queuedMessages[idx];
+          const runId = activeRunId.current;
+          if (!item || !runId) return;
+          void api.steerRun(runId, item).then(() => {
+            setQueuedMessages((prev) => prev.filter((_, i) => i !== idx));
+            setMessageActionNotice("已立即插话纠偏");
+          }).catch((err) => {
+            setError(err instanceof Error ? err.message : "立即插话失败");
+          });
+        }}
       />
       {messageActionNotice ? <div role="status" className="mx-auto pb-2 text-center text-xs text-muted-foreground">{messageActionNotice}</div> : null}
       {compactStatus ? <div role="status" className="mx-auto pb-2 text-center text-xs text-muted-foreground">{compactStatus}</div> : null}

@@ -5,6 +5,14 @@ import java.util.List;
 public interface RunStore {
     List<RunData> listRuns() throws Exception;
 
+    default List<RunData> listRuns(String conversationId, String planId, String parentRunId) throws Exception {
+        return listRuns().stream()
+                .filter(run -> conversationId == null || conversationId.equals(run.conversationId()))
+                .filter(run -> planId == null || planId.equals(run.planId()))
+                .filter(run -> parentRunId == null || parentRunId.equals(run.parentRunId()))
+                .toList();
+    }
+
     List<RunEventData> listEvents(String runId) throws Exception;
 
     void saveRun(RunData run) throws Exception;

@@ -17,10 +17,15 @@ import jakarta.servlet.http.HttpServletResponse;
  */
 public final class AdminAuthorizationFilter implements Filter {
     private static final Set<String> ADMIN_GET_PATHS = Set.of(
-            "/api/v1/audit",
             "/api/v1/auth/api-keys",
+            "/api/v1/auth/users",
             "/api/v1/plugins",
             "/api/v1/plugins/details"
+    );
+    private static final Set<String> AUDITOR_GET_PATHS = Set.of(
+            "/api/v1/audit",
+            "/api/v1/audit/export",
+            "/api/v1/quotas/breakdown"
     );
     private static final Set<String> USER_POST_PATHS = Set.of(
             "/api/v1/chat",
@@ -41,28 +46,41 @@ public final class AdminAuthorizationFilter implements Filter {
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
             throws IOException, ServletException {
         HttpServletRequest httpRequest = (HttpServletRequest) request;
+        String method = httpRequest.getMethod().toUpperCase();
+        String path = normalizePath(httpRequest);
 
-        if (!requiresAdmin(httpRequest)) {
+        if ("GET".equals(method) && AUDITOR_GET_PATHS.contains(path)) {
+            Principal principal = SecurityContext.get();
+            if (principal != null && principal.isAuditor()) {
+                chain.doFilter(request, response);
+                return;
+            }
+            deny(response, "admin or auditor role required");
+            return;
+        }
+
+        if (!requiresAdmin(httpRequest, method, path)) {
             chain.doFilter(request, response);
             return;
         }
 
         Principal principal = SecurityContext.get();
-        if (principal != null && principal.hasRole("admin")) {
+        if (principal != null && principal.isAdmin()) {
             chain.doFilter(request, response);
             return;
         }
 
+        deny(response, "admin role required");
+    }
+
+    private static void deny(ServletResponse response, String message) throws IOException {
         HttpServletResponse httpResponse = (HttpServletResponse) response;
         httpResponse.setStatus(403);
         httpResponse.setContentType("application/json");
-        httpResponse.getWriter().write("{\"error\":\"admin role required\"}");
+        httpResponse.getWriter().write("{\"error\":\"" + message + "\"}");
     }
 
-    private static boolean requiresAdmin(HttpServletRequest request) {
-        String method = request.getMethod().toUpperCase();
-        String path = normalizePath(request);
-
+    private static boolean requiresAdmin(HttpServletRequest request, String method, String path) {
         if ("GET".equals(method)) {
             return ADMIN_GET_PATHS.contains(path);
         }
@@ -83,6 +101,7 @@ public final class AdminAuthorizationFilter implements Filter {
         }
         if ("PATCH".equals(method)) {
             if (path.matches("/api/v1/conversations/[^/]+")) return false;
+            if (path.matches("/api/v1/conversations/[^/]+/visibility")) return false;
             if (path.matches("/api/v1/conversations/[^/]+/todos/[^/]+")) return false;
             return true;
         }

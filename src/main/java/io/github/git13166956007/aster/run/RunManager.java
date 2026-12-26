@@ -219,6 +219,10 @@ public final class RunManager {
         return store.listRuns().stream().map(Run::from).toList();
     }
 
+    public synchronized List<Run> list(String conversationId, String planId, String parentRunId) throws Exception {
+        return store.listRuns(conversationId, planId, parentRunId).stream().map(Run::from).toList();
+    }
+
     public synchronized List<RunEvent> events(String runId) throws Exception {
         List<RunEvent> result = new ArrayList<>();
         LiveState state = liveStates.get(runId);

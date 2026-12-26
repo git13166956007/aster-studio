@@ -108,7 +108,7 @@ public final class MariaDbMcpHealthStore implements McpHealthStore {
     }
 
     private Connection connection() throws SQLException {
-        return DriverManager.getConnection(jdbcUrl, username, password);
+        return io.github.git13166956007.aster.persistence.MariaDbConnectionPool.getConnection(jdbcUrl, username, password);
     }
 
     private static McpHealthData read(ResultSet rows) throws SQLException {

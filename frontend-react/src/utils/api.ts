@@ -7,6 +7,25 @@ export type AuthMe = {
   userId: string;
   tenantId: string;
   roles: string[];
+  isAdmin?: boolean;
+  isWorkspaceAdmin?: boolean;
+  isAuditor?: boolean;
+  isSuperAdmin?: boolean;
+};
+
+export type TenantUser = {
+  userId: string;
+  tenantId: string;
+  roles: string[];
+};
+
+export type DlpPolicy = {
+  tenantId: string;
+  mode: "OFF" | "REDACT" | "BLOCK";
+  detectSecrets: boolean;
+  detectPii: boolean;
+  customPatterns: string[];
+  updatedAt?: string;
 };
 
 export type ApiKeyRecord = {
@@ -49,6 +68,7 @@ export type SubAgentSummary = {
   systemPrompt?: string;
   enabled?: boolean;
   capabilityTags?: string[];
+  allowedToolNames?: string[];
   maxTurns?: number;
   priority?: number;
 };
@@ -148,6 +168,8 @@ export type ConversationSummary = {
   messageCount: number;
   updatedAt: string;
   workspaceId?: string | null;
+  ownerUserId?: string | null;
+  visibility?: "PRIVATE" | "WORKSPACE" | "TENANT";
 };
 
 export type ConversationContext = {
@@ -232,6 +254,14 @@ export type WorktreeInfo = {
   branch?: string | null;
 };
 
+export type WorkspaceRuleEntry = {
+  path: string;
+  scope?: string | null;
+  sizeBytes: number;
+  content: string;
+  truncated: boolean;
+};
+
 export type TenantQuota = {
   tenantId: string;
   dailyTokenLimit: number;
@@ -240,6 +270,24 @@ export type TenantQuota = {
   costUsedTodayUsd: number;
   usageDate: string;
   updatedAt?: string;
+};
+
+export type ScopedQuota = {
+  tenantId: string;
+  scopeType: "TENANT" | "WORKSPACE" | "USER";
+  scopeId: string;
+  dailyTokenLimit: number;
+  dailyCostLimitUsd: number;
+  tokensUsedToday: number;
+  costUsedTodayUsd: number;
+  usageDate: string;
+  updatedAt?: string;
+};
+
+export type QuotaBreakdown = {
+  tenant: TenantQuota;
+  workspaces: ScopedQuota[];
+  users: ScopedQuota[];
 };
 
 export type ToolSummary = {
@@ -345,6 +393,7 @@ export type RunSummary = {
   output?: string | null;
   planId?: string | null;
   modelId?: string | null;
+  agentId?: string | null;
 };
 
 export type RunEventEnvelope = {
@@ -533,7 +582,7 @@ export const api = {
       if ((error as { name?: string })?.name === "AbortError") throw error;
       throw new StreamInterruptedError();
     }
-    if (!await consumeEventStream(response, onEvent)) throw new StreamInterruptedError();
+    if (!await consumeEventStream(response, onEvent, 35000)) throw new StreamInterruptedError();
   },
   retryVersions: (conversationId: string, eventId: string) =>
     request<Array<{ conversationId: string; questionEventId: string }>>(
@@ -555,7 +604,7 @@ export const api = {
         const complete = await consumeEventStream(response, (event, data) => {
           if (event === "ready") receivedReady = true;
           onEvent(event, data);
-        });
+        }, 35000);
         if (!complete) throw new StreamInterruptedError();
         return;
       } catch (error) {
@@ -584,7 +633,7 @@ export const api = {
       if ((error as { name?: string })?.name === "AbortError") throw error;
       throw new StreamInterruptedError();
     }
-    if (!await consumeEventStream(response, onEvent)) throw new StreamInterruptedError();
+    if (!await consumeEventStream(response, onEvent, 35000)) throw new StreamInterruptedError();
   },
 
   uploadAttachment: async (conversationId: string, file: File) => {
@@ -800,6 +849,7 @@ export const api = {
     request<TeamMessageRecord[]>(`/api/v1/teams/${encodeURIComponent(teamId)}/messages/drain`, jsonBody({ profileId, max: String(max) })),
 
   authMe: () => request<AuthMe>("/api/v1/auth/me"),
+  authUsers: () => request<TenantUser[]>("/api/v1/auth/users"),
   apiKeys: () => request<ApiKeyRecord[]>("/api/v1/auth/api-keys"),
   createApiKey: (userId: string, roles: string[]) =>
     request<{ apiKey: string; keyHash: string; keyPreview: string; userId: string; tenantId: string; roles: string[] }>(
@@ -807,7 +857,22 @@ export const api = {
   revokeApiKey: (keyHash: string) =>
     request<unknown>(`/api/v1/auth/api-keys/${encodeURIComponent(keyHash)}`, { method: "DELETE" }),
 
+  dlpPolicy: () => request<DlpPolicy>("/api/v1/dlp/policy"),
+  updateDlpPolicy: (body: { mode: "OFF" | "REDACT" | "BLOCK"; detectSecrets: boolean; detectPii: boolean; customPatterns: string[] }) =>
+    request<DlpPolicy>("/api/v1/dlp/policy", { method: "PUT", body: JSON.stringify(body) }),
+
   auditEvents: () => request<AuditEventRecord[]>("/api/v1/audit"),
+  auditExportCsv: async (filters?: { outcome?: string; userId?: string; action?: string }) => {
+    const params = new URLSearchParams({ format: "csv" });
+    if (filters?.outcome && filters.outcome !== "ALL") params.set("outcome", filters.outcome);
+    if (filters?.userId) params.set("userId", filters.userId);
+    if (filters?.action) params.set("action", filters.action);
+    const response = await fetch(`/api/v1/audit/export?${params.toString()}`, {
+      headers: { ...authHeaders() },
+    });
+    if (!response.ok) throw new Error(`导出失败（HTTP ${response.status}）`);
+    return response.text();
+  },
 
   hooks: () => request<HookRuleRecord[]>("/api/v1/hooks"),
   createHook: (body: Json) => request<HookRuleRecord>("/api/v1/hooks", jsonBody(body)),
@@ -841,6 +906,10 @@ export const api = {
     request<ConversationSummary>(`/api/v1/conversations/${encodeURIComponent(id)}`, {
       method: "PATCH", body: JSON.stringify({ title }),
     }),
+  updateConversationVisibility: (id: string, visibility: "PRIVATE" | "WORKSPACE" | "TENANT") =>
+    request<ConversationSummary>(`/api/v1/conversations/${encodeURIComponent(id)}/visibility`, {
+      method: "PATCH", body: JSON.stringify({ visibility }),
+    }),
   forkConversation: (id: string, title?: string) =>
     request<{ conversationId: string; sourceConversationId: string }>(
       `/api/v1/conversations/${encodeURIComponent(id)}/fork`, jsonBody({ title: title || null })),
@@ -858,12 +927,44 @@ export const api = {
     request<{ toolCallId?: string; toolName: string; arguments?: any }>(`/api/v1/runs/${id}/approval/pending`),
   runEvents: (id: string) => request<RunEventRecord[]>("/api/v1/runs/" + id + "/events"),
   runDiff: (id: string) => request<RunFileDiff[]>(`/api/v1/runs/${encodeURIComponent(id)}/diff`),
-  rewindRun: (id: string) =>
-    request<{ runId: string; restoredFiles: string[]; deletedFiles: string[] }>(
-      `/api/v1/runs/${encodeURIComponent(id)}/rewind`, { method: "POST" }),
+  rewindRun: (id: string, path?: string) =>
+    request<{ runId: string; relativePath?: string; restoredFiles: string[]; deletedFiles: string[] }>(
+      path
+        ? `/api/v1/runs/${encodeURIComponent(id)}/rewind?path=${encodeURIComponent(path)}`
+        : `/api/v1/runs/${encodeURIComponent(id)}/rewind`,
+      { method: "POST" },
+    ),
+  steerRun: (id: string, message: string) =>
+    request<{ runId: string; accepted: boolean; state: string }>(
+      `/api/v1/runs/${encodeURIComponent(id)}/steer`,
+      { method: "POST", body: JSON.stringify({ message }) },
+    ),
+  workspaceFiles: (query = "", workspaceId?: string, limit = 50) => {
+    const params = new URLSearchParams();
+    if (query) params.set("q", query);
+    if (workspaceId) params.set("workspaceId", workspaceId);
+    params.set("limit", String(limit));
+    return request<string[]>(`/api/v1/workspaces/files?${params.toString()}`);
+  },
+  workspaceRules: (workspaceId?: string) =>
+    request<WorkspaceRuleEntry[]>(
+      workspaceId
+        ? `/api/v1/workspaces/rules?workspaceId=${encodeURIComponent(workspaceId)}`
+        : "/api/v1/workspaces/rules",
+    ),
+  runTree: (id: string) => request<RunSummary[]>(`/api/v1/runs/${encodeURIComponent(id)}/tree`),
   quota: () => request<TenantQuota>("/api/v1/quotas"),
   updateQuota: (body: { dailyTokenLimit: number; dailyCostLimitUsd: number }) =>
     request<TenantQuota>("/api/v1/quotas", { method: "PUT", body: JSON.stringify(body) }),
+  quotaBreakdown: () => request<QuotaBreakdown>("/api/v1/quotas/breakdown"),
+  updateWorkspaceQuota: (workspaceId: string, body: { dailyTokenLimit: number; dailyCostLimitUsd: number }) =>
+    request<ScopedQuota>(`/api/v1/quotas/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: "PUT", body: JSON.stringify(body),
+    }),
+  updateUserQuota: (userId: string, body: { dailyTokenLimit: number; dailyCostLimitUsd: number }) =>
+    request<ScopedQuota>(`/api/v1/quotas/users/${encodeURIComponent(userId)}`, {
+      method: "PUT", body: JSON.stringify(body),
+    }),
   runSnapshot: (id: string) => request<RunSnapshot>(`/api/v1/runs/${id}/snapshot`),
   subscribeRunEvents: (
     id: string,
@@ -916,6 +1017,8 @@ export const api = {
     request<unknown>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
   subAgents: () => request<SubAgentSummary[]>("/api/v1/sub-agents"),
   createSubAgent: (body: Json) => request<SubAgentSummary>("/api/v1/sub-agents", jsonBody(body)),
+  updateSubAgent: (id: string, body: Json) =>
+    request<SubAgentSummary>(`/api/v1/sub-agents/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteSubAgent: (id: string) =>
     request<unknown>(`/api/v1/sub-agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };

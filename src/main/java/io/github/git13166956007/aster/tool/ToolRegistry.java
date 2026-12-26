@@ -132,6 +132,7 @@ public final class ToolRegistry {
 
     private static boolean planningSafe(String name) {
         return "time_now".equals(name)
+                || "ask_user".equals(name)
                 || "workspace_list_files".equals(name)
                 || "workspace_read_file".equals(name);
     }
@@ -308,11 +309,27 @@ public final class ToolRegistry {
             }
             if (hooks != null) hooks.evaluate(HookEvent.POST_TOOL_USE, name, arguments);
             notifyAllowed(name, arguments);
-            return result;
+            ToolExecutionContext.Context ctx = ToolExecutionContext.current();
+            Path outputDir = resolveToolOutputDir(ctx);
+            return ToolOutputOffloader.offloadIfLarge(name, result, outputDir, ctx == null ? null : ctx.runId());
         } catch (Exception exception) {
             notifyFailed(name, arguments, exception.getMessage());
             throw exception;
         }
+    }
+
+    private Path resolveToolOutputDir(ToolExecutionContext.Context ctx) {
+        WorkspaceRegistry wsRegistry = this.workspaceRegistry;
+        if (wsRegistry == null) return null;
+        try {
+            var ws = ctx != null && ctx.workspaceId() != null ? wsRegistry.find(ctx.workspaceId()) : wsRegistry.active();
+            if (ws != null && ws.directory() != null && !ws.directory().isBlank()) {
+                return Path.of(ws.directory()).resolve(".aster").resolve("tool-outputs");
+            }
+        } catch (Exception ignored) {
+            // Fall back to temp directory in offloader.
+        }
+        return null;
     }
 
     private CheckpointService.Snapshot captureCheckpointBefore(String toolName, JsonNode arguments) {

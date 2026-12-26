@@ -47,28 +47,33 @@ public final class PatchToolProvider {
     public void register(ToolRegistry registry) {
         ObjectNode schema = objectMapper.createObjectNode();
         schema.put("type", "object");
+        ObjectNode props = schema.putObject("properties");
 
-        ObjectNode fileProp = schema.putObject("file");
+        ObjectNode fileProp = props.putObject("file");
         fileProp.put("type", "string");
         fileProp.put("description", "Path to the file to edit, relative to the workspace root.");
 
-        ObjectNode hunksProp = schema.putObject("hunks");
+        ObjectNode hunksProp = props.putObject("hunks");
         hunksProp.put("type", "array");
         hunksProp.put("description", "List of patch hunks to apply.");
         ObjectNode hunkItem = hunksProp.putObject("items");
         hunkItem.put("type", "object");
-        ObjectNode hunkType = hunkItem.putObject("type");
+        ObjectNode hunkProps = hunkItem.putObject("properties");
+        ObjectNode hunkType = hunkProps.putObject("type");
         hunkType.put("type", "string");
         hunkType.put("description", "add, delete, or replace");
         hunkType.set("enum", objectMapper.createArrayNode().add("add").add("delete").add("replace"));
-        ObjectNode contextProp = hunkItem.putObject("context");
+        ObjectNode contextProp = hunkProps.putObject("context");
         contextProp.put("type", "array");
         contextProp.put("description", "Lines of context to locate the edit site (for delete and replace hunks).");
-        ObjectNode contentProp = hunkItem.putObject("content");
+        contextProp.putObject("items").put("type", "string");
+        ObjectNode contentProp = hunkProps.putObject("content");
         contentProp.put("type", "array");
         contentProp.put("description", "Lines to insert (for add and replace hunks).");
+        contentProp.putObject("items").put("type", "string");
+        hunkItem.putArray("required").add("type");
 
-                ArrayNode required = schema.putArray("required");
+        ArrayNode required = schema.putArray("required");
         required.add("file");
         required.add("hunks");
 

@@ -327,7 +327,7 @@ public class MariaDbMemoryStore implements MemoryStore {
     }
 
     protected Connection connection() throws SQLException {
-        return DriverManager.getConnection(jdbcUrl, username, password);
+        return io.github.git13166956007.aster.persistence.MariaDbConnectionPool.getConnection(jdbcUrl, username, password);
     }
 
     private static Instant instant(Timestamp timestamp) {

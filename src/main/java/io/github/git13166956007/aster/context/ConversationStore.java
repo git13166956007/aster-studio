@@ -6,7 +6,15 @@ import java.util.List;
 
 public interface ConversationStore {
     /** Tenant-scoped access binding and immutable lifecycle generation for source scans. */
-    record SourceIdentity(String workspaceId, String generation) { }
+    record SourceIdentity(String workspaceId, String generation, String ownerUserId, String visibility) {
+        public SourceIdentity(String workspaceId, String generation) {
+            this(workspaceId, generation, null, ConversationInfo.VISIBILITY_WORKSPACE);
+        }
+
+        public SourceIdentity {
+            visibility = ConversationInfo.normalizeVisibility(visibility);
+        }
+    }
     record ForkedAtMessage(String conversationId, ChatMessage question) { }
     record RetryBranch(String conversationId, String questionEventId, ChatMessage question) { }
     record RetryVersion(String conversationId, String questionEventId) { }
@@ -18,6 +26,15 @@ public interface ConversationStore {
 
     default String open(String conversationId, String title, String workspaceId) throws Exception {
         return open(conversationId, title);
+    }
+
+    default String open(String conversationId, String title, String workspaceId,
+                        String ownerUserId, String visibility) throws Exception {
+        return open(conversationId, title, workspaceId);
+    }
+
+    default void updateVisibility(String conversationId, String visibility) throws Exception {
+        throw new UnsupportedOperationException("conversation visibility update is not supported");
     }
 
     default String workspaceId(String conversationId) throws Exception {

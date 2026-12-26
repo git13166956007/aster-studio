@@ -56,6 +56,13 @@ export default function ConversationsView() {
       : "当前上下文无需压缩");
   }
 
+  async function changeVisibility(item: ConversationSummary, visibility: "PRIVATE" | "WORKSPACE" | "TENANT") {
+    const updated = await api.updateConversationVisibility(item.id, visibility);
+    setItems((current) => current.map((row) => row.id === item.id ? { ...row, visibility: updated.visibility } : row));
+    setMessage(`已更新可见性为：${visibility === "PRIVATE" ? "仅自己" : visibility === "TENANT" ? "租户共享" : "工作区共享"}`);
+    window.dispatchEvent(new Event("aster:conversation-updated"));
+  }
+
   const q = query.trim().toLowerCase();
   const filtered = q
     ? items.filter((item) => `${item.title || ""} ${item.id}`.toLowerCase().includes(q))
@@ -90,7 +97,19 @@ export default function ConversationsView() {
                   <Trash2 className="size-4" />
                 </Button>
               </div>
-              <div className="mt-1 text-sm text-muted-foreground">{item.messageCount} 条消息</div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                <span>{item.messageCount} 条消息</span>
+                <select
+                  aria-label="会话可见性"
+                  value={item.visibility || "WORKSPACE"}
+                  onChange={(e) => void changeVisibility(item, e.target.value as "PRIVATE" | "WORKSPACE" | "TENANT")}
+                  className="h-6 rounded border bg-background px-1.5 text-xs text-foreground"
+                >
+                  <option value="PRIVATE">仅自己</option>
+                  <option value="WORKSPACE">工作区共享</option>
+                  <option value="TENANT">租户共享</option>
+                </select>
+              </div>
               <div className="mt-1 truncate font-mono text-xs text-muted-foreground">{item.id}</div>
               <div className="mt-3 flex flex-wrap gap-1.5">
                 <Button size="sm" variant="outline" onClick={() => void rename(item)}>

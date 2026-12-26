@@ -62,7 +62,7 @@ public final class ModelRouter implements ChatModel {
     public ModelResponse complete(List<ChatMessage> messages, List<ToolDefinition> tools,
                                   String apiKey, String modelId, String reasoningEffort) throws Exception {
         if (tenantQuotaService != null) {
-            tenantQuotaService.checkQuota(TenantContext.get());
+            tenantQuotaService.checkScopedQuota(TenantContext.get(), currentWorkspaceScope(), currentUserScope());
         }
         Exception lastFailure = null;
         for (ModelProfileData profile : registry.resolveCandidates(modelId)) {
@@ -103,7 +103,7 @@ public final class ModelRouter implements ChatModel {
                                 String apiKey, String modelId, String reasoningEffort,
                                 ModelStreamListener listener) throws Exception {
         if (tenantQuotaService != null) {
-            tenantQuotaService.checkQuota(TenantContext.get());
+            tenantQuotaService.checkScopedQuota(TenantContext.get(), currentWorkspaceScope(), currentUserScope());
         }
         Exception lastFailure = null;
         AtomicBoolean emitted = new AtomicBoolean(false);
@@ -168,10 +168,32 @@ public final class ModelRouter implements ChatModel {
                     : promptTokens * profile.inputPricePerMillionTokens() / 1_000_000d)
                     + (profile.outputPricePerMillionTokens() == null ? 0
                     : completionTokens * profile.outputPricePerMillionTokens() / 1_000_000d);
-            tenantQuotaService.recordUsage(TenantContext.get(), totalTokens, estimatedCost);
+            tenantQuotaService.recordScopedUsage(TenantContext.get(), currentWorkspaceScope(),
+                    currentUserScope(), totalTokens, estimatedCost);
         } catch (Exception ignored) {
             // Quota telemetry must not turn a successful model response into a failure.
         }
+    }
+
+    private static final ThreadLocal<String> WORKSPACE_SCOPE = new ThreadLocal<>();
+
+    public static AutoCloseable withWorkspaceScope(String workspaceId) {
+        String previous = WORKSPACE_SCOPE.get();
+        if (workspaceId == null || workspaceId.isBlank()) WORKSPACE_SCOPE.remove();
+        else WORKSPACE_SCOPE.set(workspaceId.trim());
+        return () -> {
+            if (previous == null) WORKSPACE_SCOPE.remove();
+            else WORKSPACE_SCOPE.set(previous);
+        };
+    }
+
+    private static String currentWorkspaceScope() {
+        return WORKSPACE_SCOPE.get();
+    }
+
+    private static String currentUserScope() {
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+        return principal == null ? null : principal.userId();
     }
 
     private static List<ToolDefinition> effectiveTools(ModelProfileData profile, List<ToolDefinition> tools) {

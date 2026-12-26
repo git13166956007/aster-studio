@@ -32,15 +32,16 @@ public final class SearchToolProvider {
         noArgs.put("type", "object");
 
         // --- workspace_search_files ---
-        ObjectNode searchFilesProps = objectMapper.createObjectNode();
-        searchFilesProps.put("type", "object");
+        ObjectNode searchFilesSchema = objectMapper.createObjectNode();
+        searchFilesSchema.put("type", "object");
+        ObjectNode searchFilesProps = searchFilesSchema.putObject("properties");
         ObjectNode patternProp = searchFilesProps.putObject("pattern");
         patternProp.put("type", "string");
         patternProp.put("description", "Glob pattern (e.g. **/*.java, *.md). Supports *, **, ?, [abc].");
         ObjectNode maxResultsProp = searchFilesProps.putObject("maxResults");
         maxResultsProp.put("type", "integer");
         maxResultsProp.put("description", "Maximum results to return (1-500).");
-                ArrayNode required = searchFilesProps.putArray("required");
+        ArrayNode required = searchFilesSchema.putArray("required");
         required.add("pattern");
 
         registry.register(new ToolDefinition(
@@ -48,7 +49,7 @@ public final class SearchToolProvider {
                 "Search for files in the active workspace using a glob pattern. "
                         + "Returns relative file paths matching the pattern. "
                         + "Use this to discover files by name, extension, or directory structure.",
-                searchFilesProps), arguments -> {
+                searchFilesSchema), arguments -> {
             String pattern = arguments.path("pattern").asText();
             if (pattern == null || pattern.isBlank()) return "error: pattern is required";
             int maxResults = Math.max(1, Math.min(500, arguments.path("maxResults").asInt(500)));
@@ -56,8 +57,9 @@ public final class SearchToolProvider {
         });
 
         // --- workspace_search_content ---
-        ObjectNode searchContentProps = objectMapper.createObjectNode();
-        searchContentProps.put("type", "object");
+        ObjectNode searchContentSchema = objectMapper.createObjectNode();
+        searchContentSchema.put("type", "object");
+        ObjectNode searchContentProps = searchContentSchema.putObject("properties");
         ObjectNode queryProp = searchContentProps.putObject("query");
         queryProp.put("type", "string");
         queryProp.put("description", "Text or regex pattern to search for. Uses case-insensitive substring by default; prefix with regex: for regex mode.");
@@ -70,7 +72,7 @@ public final class SearchToolProvider {
         ObjectNode contextLinesProp = searchContentProps.putObject("contextLines");
         contextLinesProp.put("type", "integer");
         contextLinesProp.put("description", "Number of context lines around each match (0-5).");
-                ArrayNode requiredC = searchContentProps.putArray("required");
+        ArrayNode requiredC = searchContentSchema.putArray("required");
         requiredC.add("query");
 
         registry.register(new ToolDefinition(
@@ -78,7 +80,7 @@ public final class SearchToolProvider {
                 "Search for text content in files within the active workspace. "
                         + "Returns matching file paths with line numbers and surrounding context. "
                         + "Use this to find definitions, references, or any text in the codebase.",
-                searchContentProps), arguments -> {
+                searchContentSchema), arguments -> {
             String query = arguments.path("query").asText();
             if (query == null || query.isBlank()) return "error: query is required";
             String filePattern = arguments.path("filePattern").asText(null);

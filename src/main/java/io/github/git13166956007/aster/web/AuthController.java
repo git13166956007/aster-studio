@@ -45,13 +45,44 @@ public final class AuthController {
             result.put("userId", "anonymous");
             result.put("tenantId", TenantContext.get());
             result.put("roles", List.of());
+            result.put("isAdmin", false);
+            result.put("isWorkspaceAdmin", false);
+            result.put("isAuditor", false);
+            result.put("isSuperAdmin", false);
             return result;
         }
         result.put("authenticated", !"anonymous".equals(principal.userId()));
         result.put("userId", principal.userId());
         result.put("tenantId", principal.tenantId());
         result.put("roles", principal.roles().stream().sorted().toList());
+        result.put("isAdmin", principal.isAdmin());
+        result.put("isWorkspaceAdmin", principal.isWorkspaceAdmin());
+        result.put("isAuditor", principal.isAuditor());
+        result.put("isSuperAdmin", principal.isSuperAdmin());
         return result;
+    }
+
+    @GetMapping("/users")
+    public List<Map<String, Object>> listUsers() {
+        requireAdmin();
+        String tenantId = TenantContext.get();
+        Map<String, Set<String>> rolesByUser = new LinkedHashMap<>();
+        for (ApiKeyInfo info : apiKeyStore.listByTenant(tenantId)) {
+            if (info.userId() == null || info.userId().isBlank()) continue;
+            rolesByUser.computeIfAbsent(info.userId(), k -> new LinkedHashSet<>());
+            if (info.roles() != null) {
+                rolesByUser.get(info.userId()).addAll(info.roles());
+            }
+        }
+        List<Map<String, Object>> users = new java.util.ArrayList<>();
+        for (var entry : rolesByUser.entrySet()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("userId", entry.getKey());
+            row.put("tenantId", tenantId);
+            row.put("roles", entry.getValue().stream().sorted().toList());
+            users.add(row);
+        }
+        return users;
     }
 
     @GetMapping("/api-keys")
@@ -113,7 +144,7 @@ public final class AuthController {
 
     private Principal requireAdmin() {
         Principal principal = SecurityContext.get();
-        if (principal != null && !principal.hasRole("admin")) {
+        if (principal != null && !principal.isAdmin()) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "admin role required");
         }
         return principal;

@@ -96,31 +96,51 @@ public final class McpClientManager implements AutoCloseable {
         restoreSubscriptionState();
     }
 
+    private static String tenantKey(String tenantId, String serverId) {
+        String tenant = tenantId == null || tenantId.isBlank() ? "default" : tenantId;
+        return tenant + "\u0000" + serverId;
+    }
+
+    private static String tenantKey(String serverId) {
+        return tenantKey(io.github.git13166956007.aster.security.TenantContext.get(), serverId);
+    }
+
+    private static String currentTenant() {
+        return io.github.git13166956007.aster.security.TenantContext.get();
+    }
+
+    static String scopedSource(String tenantId, String serverId) {
+        String tenant = tenantId == null || tenantId.isBlank() ? "default" : tenantId;
+        return "mcp:" + tenant + ":" + serverId;
+    }
+
     public McpServerInfo connect(String id) {
-        synchronized (serverLock(id)) {
+        String key = tenantKey(id);
+        synchronized (serverLock(key)) {
         if (closed) throw new IllegalStateException("MCP client manager is closed");
         McpServerInfo server = servers.find(id);
         if (server == null) throw new IllegalArgumentException("unknown MCP server: " + id);
         if (!server.enabled()) throw new IllegalStateException("MCP server is disabled: " + server.name());
-        cancelReconnect(id);
+        cancelReconnect(key);
         disconnect(id);
-        String source = source(id);
+        String tenant = currentTenant();
+        String source = source(tenant, id);
         McpAsyncClient client = null;
         long started = System.nanoTime();
         try {
-            client = buildClient(server);
-            connecting.put(id, client);
+            client = buildClient(server, tenant);
+            connecting.put(key, client);
             client.initialize().block();
-            registerTools(server, client);
-            connected.put(id, new ConnectedServer(client, source));
-            connecting.remove(id, client);
-            restoreSubscriptions(server.id(), client);
-            reconnects.remove(id);
+            registerTools(server, tenant, client);
+            connected.put(key, new ConnectedServer(tenant, id, client, source));
+            connecting.remove(key, client);
+            restoreSubscriptions(key, client);
+            reconnects.remove(key);
             recordSuccess(id, elapsedMs(started));
             return servers.setStatus(id, "CONNECTED");
         } catch (RuntimeException exception) {
             if (client != null) client.close();
-            if (client != null) connecting.remove(id, client);
+            if (client != null) connecting.remove(key, client);
             tools.removeBySource(source);
             recordFailure(id, elapsedMs(started), exception);
             servers.setStatus(id, "ERROR");
@@ -130,14 +150,15 @@ public final class McpClientManager implements AutoCloseable {
     }
 
     public McpServerInfo refresh(String id) {
-        synchronized (serverLock(id)) {
+        String key = tenantKey(id);
+        synchronized (serverLock(key)) {
         if (servers.find(id) == null) throw new IllegalArgumentException("unknown MCP server: " + id);
-        ConnectedServer connection = connected.get(id);
+        ConnectedServer connection = connected.get(key);
         if (connection == null) return connect(id);
         McpServerInfo server = servers.find(id);
         long started = System.nanoTime();
         try {
-            registerTools(server, connection.client());
+            registerTools(server, connection.tenantId(), connection.client());
             recordSuccess(id, elapsedMs(started));
             return servers.setStatus(id, "CONNECTED");
         } catch (RuntimeException exception) {
@@ -148,14 +169,23 @@ public final class McpClientManager implements AutoCloseable {
     }
 
     public synchronized void restoreEnabled() {
+        String tenant = currentTenant();
         for (McpServerInfo server : servers.list()) {
             if (!server.enabled()) continue;
-            restoreExecutor.submit(() -> attemptRestore(server.id(), 0));
+            restoreExecutor.submit(() -> {
+                io.github.git13166956007.aster.security.TenantContext.set(tenant);
+                try {
+                    attemptRestore(tenant, server.id(), 0);
+                } finally {
+                    io.github.git13166956007.aster.security.TenantContext.clear();
+                }
+            });
         }
     }
 
     public List<McpResourceInfo> resources(String id) {
-        synchronized (serverLock(id)) {
+        String key = tenantKey(id);
+        synchronized (serverLock(key)) {
         McpServerInfo server = requireServer(id);
         McpAsyncClient client = requireClient(id);
         List<McpResourceInfo> result = new ArrayList<McpResourceInfo>();
@@ -170,13 +200,14 @@ public final class McpClientManager implements AutoCloseable {
             }
             cursor = page.nextCursor();
         } while (cursor != null && !cursor.isBlank());
-        resourceCatalog.put(id, List.copyOf(result));
+        resourceCatalog.put(key, List.copyOf(result));
         return result;
         }
     }
 
     public List<McpPromptInfo> prompts(String id) {
-        synchronized (serverLock(id)) {
+        String key = tenantKey(id);
+        synchronized (serverLock(key)) {
         McpServerInfo server = requireServer(id);
         McpAsyncClient client = requireClient(id);
         List<McpPromptInfo> result = new ArrayList<McpPromptInfo>();
@@ -197,7 +228,7 @@ public final class McpClientManager implements AutoCloseable {
     }
 
     public List<McpResourceContent> readResource(String id, String uri) {
-        synchronized (serverLock(id)) {
+        synchronized (serverLock(tenantKey(id))) {
         requireServer(id);
         McpSchema.ReadResourceResult result = requireClient(id)
                 .readResource(new McpSchema.ReadResourceRequest(uri)).block();
@@ -216,7 +247,7 @@ public final class McpClientManager implements AutoCloseable {
     }
 
     public McpPromptResult getPrompt(String id, String name, Map<String, Object> arguments) {
-        synchronized (serverLock(id)) {
+        synchronized (serverLock(tenantKey(id))) {
         requireServer(id);
         McpSchema.GetPromptResult result = requireClient(id).getPrompt(new McpSchema.GetPromptRequest(name,
                 arguments == null ? Map.of() : arguments)).block();
@@ -232,15 +263,17 @@ public final class McpClientManager implements AutoCloseable {
     }
 
     public McpServerInfo disconnect(String id) {
-        synchronized (serverLock(id)) {
+        String tenant = currentTenant();
+        String key = tenantKey(tenant, id);
+        synchronized (serverLock(key)) {
         McpServerInfo server = servers.find(id);
         if (server == null) throw new IllegalArgumentException("unknown MCP server: " + id);
-        cancelReconnect(id);
-        connecting.remove(id);
-        ConnectedServer connection = connected.remove(id);
-        tools.removeBySource(source(id));
-        resourceCatalog.remove(id);
-        resourceUpdates.remove(id);
+        cancelReconnect(key);
+        connecting.remove(key);
+        ConnectedServer connection = connected.remove(key);
+        tools.removeBySource(source(tenant, id));
+        resourceCatalog.remove(key);
+        resourceUpdates.remove(key);
         if (connection != null) connection.client().close();
         if (connection != null) recordDisconnected(id);
         return servers.setStatus(server.id(), "DISCONNECTED");
@@ -248,16 +281,17 @@ public final class McpClientManager implements AutoCloseable {
     }
 
     public void remove(String id) {
-        synchronized (serverLock(id)) {
+        String key = tenantKey(id);
+        synchronized (serverLock(key)) {
             if (servers.find(id) != null) disconnect(id);
-            subscriptions.remove(id);
+            subscriptions.remove(key);
             try {
                 subscriptionStore.deleteServer(id);
             } catch (Exception exception) {
                 throw new IllegalStateException("failed to delete MCP resource subscriptions", exception);
             }
-            resourceUpdates.remove(id);
-            resourceCatalog.remove(id);
+            resourceUpdates.remove(key);
+            resourceCatalog.remove(key);
             servers.delete(id);
             try {
                 healthStore.delete(id);
@@ -268,7 +302,8 @@ public final class McpClientManager implements AutoCloseable {
     }
 
     public McpResourceSubscription subscribeResource(String id, String uri) {
-        synchronized (serverLock(id)) {
+        String key = tenantKey(id);
+        synchronized (serverLock(key)) {
         requireServer(id);
         String normalizedUri = requiredUri(uri);
         McpAsyncClient client = requireClient(id);
@@ -279,13 +314,14 @@ public final class McpClientManager implements AutoCloseable {
         } catch (Exception exception) {
             throw new IllegalStateException("failed to persist MCP resource subscription", exception);
         }
-        subscriptions.computeIfAbsent(id, ignored -> ConcurrentHashMap.newKeySet()).add(normalizedUri);
+        subscriptions.computeIfAbsent(key, ignored -> ConcurrentHashMap.newKeySet()).add(normalizedUri);
         return subscription;
         }
     }
 
     public McpResourceSubscription unsubscribeResource(String id, String uri) {
-        synchronized (serverLock(id)) {
+        String key = tenantKey(id);
+        synchronized (serverLock(key)) {
         requireServer(id);
         String normalizedUri = requiredUri(uri);
         requireClient(id).unsubscribeResource(new McpSchema.UnsubscribeRequest(normalizedUri)).block();
@@ -294,10 +330,10 @@ public final class McpClientManager implements AutoCloseable {
         } catch (Exception exception) {
             throw new IllegalStateException("failed to delete MCP resource subscription", exception);
         }
-        Set<String> values = subscriptions.get(id);
+        Set<String> values = subscriptions.get(key);
         if (values != null) {
             values.remove(normalizedUri);
-            if (values.isEmpty()) subscriptions.remove(id);
+            if (values.isEmpty()) subscriptions.remove(key);
         }
         return new McpResourceSubscription(id, normalizedUri, java.time.Instant.now());
         }
@@ -305,16 +341,29 @@ public final class McpClientManager implements AutoCloseable {
 
     public synchronized List<String> subscriptions(String id) {
         requireServer(id);
-        return subscriptions.getOrDefault(id, Set.of()).stream().sorted().toList();
+        return subscriptions.getOrDefault(tenantKey(id), Set.of()).stream().sorted().toList();
     }
 
     public synchronized List<McpResourceUpdate> resourceUpdates(String id) {
         requireServer(id);
-        return resourceUpdates.getOrDefault(id, Map.of()).values().stream()
+        return resourceUpdates.getOrDefault(tenantKey(id), Map.of()).values().stream()
                 .sorted(java.util.Comparator.comparing(McpResourceUpdate::uri)).toList();
     }
 
-    private McpAsyncClient buildClient(McpServerInfo server) {
+    public synchronized boolean isConnected(String id) {
+        return connected.containsKey(tenantKey(id));
+    }
+
+    public synchronized List<String> connectedServerIds() {
+        String prefix = (currentTenant() == null || currentTenant().isBlank() ? "default" : currentTenant()) + "\u0000";
+        return connected.keySet().stream()
+                .filter(k -> k.startsWith(prefix))
+                .map(k -> k.substring(prefix.length()))
+                .sorted()
+                .toList();
+    }
+
+    private McpAsyncClient buildClient(McpServerInfo server, String tenant) {
         McpServerSecrets credentials = servers.credentials(server.id());
         if ("stdio".equals(server.transport())) {
             ServerParameters parameters = ServerParameters.builder(server.command()).args(server.arguments())
@@ -323,9 +372,9 @@ public final class McpClientManager implements AutoCloseable {
             AtomicReference<McpAsyncClient> reference = new AtomicReference<McpAsyncClient>();
             McpAsyncClient client = McpClient.async(transport).requestTimeout(Duration.ofSeconds(30))
                     .clientInfo(new McpSchema.Implementation("aster-studio", "0.1.0"))
-                    .toolsChangeConsumer(updated -> Mono.fromRunnable(() -> refreshTools(server, reference.get(), updated)))
-                    .resourcesChangeConsumer(updated -> Mono.fromRunnable(() -> refreshResourceCatalog(server, reference.get(), updated)))
-                    .resourcesUpdateConsumer(updated -> Mono.fromRunnable(() -> resourceUpdated(server, reference.get(), updated)))
+                    .toolsChangeConsumer(updated -> Mono.fromRunnable(() -> refreshTools(server, tenant, reference.get(), updated)))
+                    .resourcesChangeConsumer(updated -> Mono.fromRunnable(() -> refreshResourceCatalog(server, tenant, reference.get(), updated)))
+                    .resourcesUpdateConsumer(updated -> Mono.fromRunnable(() -> resourceUpdated(server, tenant, reference.get(), updated)))
                     .build();
             reference.set(client);
             return client;
@@ -339,9 +388,9 @@ public final class McpClientManager implements AutoCloseable {
             AtomicReference<McpAsyncClient> reference = new AtomicReference<McpAsyncClient>();
             McpAsyncClient client = McpClient.async(transport).requestTimeout(Duration.ofSeconds(30))
                     .clientInfo(new McpSchema.Implementation("aster-studio", "0.1.0"))
-                    .toolsChangeConsumer(updated -> Mono.fromRunnable(() -> refreshTools(server, reference.get(), updated)))
-                    .resourcesChangeConsumer(updated -> Mono.fromRunnable(() -> refreshResourceCatalog(server, reference.get(), updated)))
-                    .resourcesUpdateConsumer(updated -> Mono.fromRunnable(() -> resourceUpdated(server, reference.get(), updated)))
+                    .toolsChangeConsumer(updated -> Mono.fromRunnable(() -> refreshTools(server, tenant, reference.get(), updated)))
+                    .resourcesChangeConsumer(updated -> Mono.fromRunnable(() -> refreshResourceCatalog(server, tenant, reference.get(), updated)))
+                    .resourcesUpdateConsumer(updated -> Mono.fromRunnable(() -> resourceUpdated(server, tenant, reference.get(), updated)))
                     .build();
             reference.set(client);
             return client;
@@ -354,21 +403,21 @@ public final class McpClientManager implements AutoCloseable {
         AtomicReference<McpAsyncClient> reference = new AtomicReference<McpAsyncClient>();
         McpAsyncClient client = McpClient.async(transport).requestTimeout(Duration.ofSeconds(30))
                 .clientInfo(new McpSchema.Implementation("aster-studio", "0.1.0"))
-                .toolsChangeConsumer(updated -> Mono.fromRunnable(() -> refreshTools(server, reference.get(), updated)))
-                .resourcesChangeConsumer(updated -> Mono.fromRunnable(() -> refreshResourceCatalog(server, reference.get(), updated)))
-                .resourcesUpdateConsumer(updated -> Mono.fromRunnable(() -> resourceUpdated(server, reference.get(), updated)))
+                .toolsChangeConsumer(updated -> Mono.fromRunnable(() -> refreshTools(server, tenant, reference.get(), updated)))
+                .resourcesChangeConsumer(updated -> Mono.fromRunnable(() -> refreshResourceCatalog(server, tenant, reference.get(), updated)))
+                .resourcesUpdateConsumer(updated -> Mono.fromRunnable(() -> resourceUpdated(server, tenant, reference.get(), updated)))
                 .build();
         reference.set(client);
         return client;
     }
 
-    private void registerTools(McpServerInfo server, McpAsyncClient client) {
+    private void registerTools(McpServerInfo server, String tenant, McpAsyncClient client) {
         McpSchema.ListToolsResult result = client.listTools().block();
-        refreshTools(server, client, result == null ? List.of() : result.tools());
+        refreshTools(server, tenant, client, result == null ? List.of() : result.tools());
     }
 
-    private void restoreSubscriptions(String id, McpAsyncClient client) {
-        for (String uri : subscriptions.getOrDefault(id, Set.of())) {
+    private void restoreSubscriptions(String key, McpAsyncClient client) {
+        for (String uri : subscriptions.getOrDefault(key, Set.of())) {
             client.subscribeResource(new McpSchema.SubscribeRequest(uri)).block();
         }
     }
@@ -380,20 +429,22 @@ public final class McpClientManager implements AutoCloseable {
     }
 
     private void loadSubscriptions(String id) {
+        String key = tenantKey(id);
         try {
-            Set<String> values = subscriptions.computeIfAbsent(id, ignored -> ConcurrentHashMap.newKeySet());
+            Set<String> values = subscriptions.computeIfAbsent(key, ignored -> ConcurrentHashMap.newKeySet());
             for (McpResourceSubscription subscription : subscriptionStore.list(id)) {
                 if (subscription.uri() != null && !subscription.uri().isBlank()) values.add(subscription.uri());
             }
-            if (values.isEmpty()) subscriptions.remove(id);
+            if (values.isEmpty()) subscriptions.remove(key);
         } catch (Exception exception) {
             throw new IllegalStateException("failed to load MCP resource subscriptions", exception);
         }
     }
 
-    private void refreshResourceCatalog(McpServerInfo server, McpAsyncClient client,
+    private void refreshResourceCatalog(McpServerInfo server, String tenant, McpAsyncClient client,
                                         List<McpSchema.Resource> resources) {
-        if (!isCurrentClient(server.id(), client)) return;
+        String key = tenantKey(tenant, server.id());
+        if (!isCurrentClient(key, client)) return;
         List<McpResourceInfo> result = new ArrayList<McpResourceInfo>();
         if (resources != null) {
             for (McpSchema.Resource resource : resources) {
@@ -401,16 +452,17 @@ public final class McpClientManager implements AutoCloseable {
                         resource.description(), resource.mimeType(), resource.size()));
             }
         }
-        resourceCatalog.put(server.id(), List.copyOf(result));
+        resourceCatalog.put(key, List.copyOf(result));
     }
 
-    private void resourceUpdated(McpServerInfo server, McpAsyncClient client,
+    private void resourceUpdated(McpServerInfo server, String tenant, McpAsyncClient client,
                                  List<McpSchema.ResourceContents> contents) {
-        if (!isCurrentClient(server.id(), client)) return;
+        String key = tenantKey(tenant, server.id());
+        if (!isCurrentClient(key, client)) return;
         if (contents == null || contents.isEmpty()) return;
         String uri = contents.get(0).uri();
         if (uri == null || uri.isBlank()) return;
-        resourceUpdates.computeIfAbsent(server.id(), ignored -> new ConcurrentHashMap<String, McpResourceUpdate>())
+        resourceUpdates.computeIfAbsent(key, ignored -> new ConcurrentHashMap<String, McpResourceUpdate>())
                 .put(uri, new McpResourceUpdate(server.id(), uri, resourceContents(contents), java.time.Instant.now()));
     }
 
@@ -426,9 +478,10 @@ public final class McpClientManager implements AutoCloseable {
         return result;
     }
 
-    private void refreshTools(McpServerInfo server, McpAsyncClient client, List<McpSchema.Tool> remoteTools) {
-        if (!isCurrentClient(server.id(), client)) return;
-        String source = source(server.id());
+    private void refreshTools(McpServerInfo server, String tenant, McpAsyncClient client, List<McpSchema.Tool> remoteTools) {
+        String key = tenantKey(tenant, server.id());
+        if (!isCurrentClient(key, client)) return;
+        String source = source(tenant, server.id());
         tools.removeBySource(source);
         for (McpSchema.Tool remote : remoteTools == null ? List.<McpSchema.Tool>of() : remoteTools) {
             String exposedName = exposedName(server, remote.name());
@@ -437,10 +490,10 @@ public final class McpClientManager implements AutoCloseable {
         }
     }
 
-    private boolean isCurrentClient(String id, McpAsyncClient client) {
+    private boolean isCurrentClient(String key, McpAsyncClient client) {
         if (client == null) return false;
-        ConnectedServer active = connected.get(id);
-        return (active != null && active.client() == client) || connecting.get(id) == client;
+        ConnectedServer active = connected.get(key);
+        return (active != null && active.client() == client) || connecting.get(key) == client;
     }
 
     private String call(McpAsyncClient client, String remoteName, tools.jackson.databind.JsonNode arguments) {
@@ -460,7 +513,7 @@ public final class McpClientManager implements AutoCloseable {
             return output;
         } catch (Exception exception) {
             ConnectedServer failed = connected.values().stream().filter(value -> value.client() == client).findFirst().orElse(null);
-            if (failed != null) scheduleReconnect(failed.source().substring("mcp:".length()), 0);
+            if (failed != null) scheduleReconnect(failed.tenantId(), failed.serverId(), 0);
             throw new IllegalStateException("MCP tool call failed: " + exception.getMessage(), exception);
         }
     }
@@ -476,14 +529,14 @@ public final class McpClientManager implements AutoCloseable {
     }
 
     private McpAsyncClient requireClient(String id) {
-        ConnectedServer connection = connected.get(id);
+        ConnectedServer connection = connected.get(tenantKey(id));
         if (connection == null) throw new IllegalStateException("MCP server is not connected: " + id);
         return connection.client();
     }
 
-    private Object serverLock(String id) {
-        if (id == null || id.isBlank()) throw new IllegalArgumentException("MCP server id must not be blank");
-        return serverLocks.computeIfAbsent(id, ignored -> new Object());
+    private Object serverLock(String key) {
+        if (key == null || key.isBlank()) throw new IllegalArgumentException("MCP server id must not be blank");
+        return serverLocks.computeIfAbsent(key, ignored -> new Object());
     }
 
     private static String requiredUri(String uri) {
@@ -513,8 +566,9 @@ public final class McpClientManager implements AutoCloseable {
         return result.substring(0, 55) + "_" + Integer.toHexString(remoteName.hashCode());
     }
 
-    private static String source(String id) {
-        return "mcp:" + id;
+    private static String source(String tenant, String id) {
+        String normalizedTenant = tenant == null || tenant.isBlank() ? "default" : tenant;
+        return "default".equals(normalizedTenant) ? "mcp:" + id : "mcp:" + normalizedTenant + ":" + id;
     }
 
     private Map<String, String> resolveHeaders(McpServerInfo server, McpServerSecrets credentials) {
@@ -672,40 +726,48 @@ public final class McpClientManager implements AutoCloseable {
         reconnects.clear();
         reconnectExecutor.shutdownNow();
         restoreExecutor.shutdownNow();
-        for (String id : new ArrayList<String>(connected.keySet())) {
-            try { disconnect(id); } catch (Exception ignored) { }
+        for (ConnectedServer connection : new ArrayList<ConnectedServer>(connected.values())) {
+            io.github.git13166956007.aster.security.TenantContext.set(connection.tenantId());
+            try { disconnect(connection.serverId()); } catch (Exception ignored) { }
+            finally { io.github.git13166956007.aster.security.TenantContext.clear(); }
         }
     }
 
-    private record ConnectedServer(McpAsyncClient client, String source) { }
+    private record ConnectedServer(String tenantId, String serverId, McpAsyncClient client, String source) { }
 
-    private void attemptRestore(String id, int attempt) {
+    private void attemptRestore(String tenant, String id, int attempt) {
         if (closed) return;
-        McpServerInfo server = servers.find(id);
-        if (server == null || !server.enabled()) return;
+        io.github.git13166956007.aster.security.TenantContext.set(tenant);
         try {
-            connect(id);
-        } catch (Exception ignored) {
-            if (attempt < reconnectMaxAttempts && !closed && servers.find(id) != null
-                    && servers.find(id).enabled()) {
-                scheduleReconnect(id, attempt + 1);
+            McpServerInfo server = servers.find(id);
+            if (server == null || !server.enabled()) return;
+            try {
+                connect(id);
+            } catch (Exception ignored) {
+                if (attempt < reconnectMaxAttempts && !closed && servers.find(id) != null
+                        && servers.find(id).enabled()) {
+                    scheduleReconnect(tenant, id, attempt + 1);
+                }
             }
+        } finally {
+            io.github.git13166956007.aster.security.TenantContext.clear();
         }
     }
 
-    private void scheduleReconnect(String id, int attempt) {
-        if (closed || reconnects.containsKey(id)) return;
+    private void scheduleReconnect(String tenant, String id, int attempt) {
+        String key = tenantKey(tenant, id);
+        if (closed || reconnects.containsKey(key)) return;
         long delay = reconnectDelay(reconnectInitialDelayMs, reconnectMaxDelayMs, attempt);
         ScheduledFuture<?> future = reconnectExecutor.schedule(() -> {
-            reconnects.remove(id);
-            attemptRestore(id, attempt);
+            reconnects.remove(key);
+            attemptRestore(tenant, id, attempt);
         }, delay, TimeUnit.MILLISECONDS);
-        ScheduledFuture<?> previous = reconnects.putIfAbsent(id, future);
+        ScheduledFuture<?> previous = reconnects.putIfAbsent(key, future);
         if (previous != null) future.cancel(false);
     }
 
-    private void cancelReconnect(String id) {
-        ScheduledFuture<?> future = reconnects.remove(id);
+    private void cancelReconnect(String key) {
+        ScheduledFuture<?> future = reconnects.remove(key);
         if (future != null) future.cancel(false);
     }
 

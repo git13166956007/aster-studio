@@ -120,6 +120,52 @@ public final class CheckpointService {
         return Map.of("runId", runId, "restoredFiles", restored, "deletedFiles", deleted);
     }
 
+    public Map<String, Object> rewindFile(String runId, String relativePath,
+                                          WorkspaceRegistry workspaces, AuditLogger auditLogger) {
+        if (relativePath == null || relativePath.isBlank()) {
+            return rewindRun(runId, workspaces, auditLogger);
+        }
+        String normalizedTarget = relativePath.trim().replace('\\', '/');
+        List<FileChangeRecord> matches = store.listByRun(TenantContext.get(), runId).stream()
+                .filter(rec -> normalizedTarget.equals(rec.relativePath()))
+                .toList();
+        if (matches.isEmpty()) {
+            return Map.of("runId", runId, "relativePath", normalizedTarget,
+                    "restoredFiles", List.of(), "deletedFiles", List.of());
+        }
+        FileChangeRecord earliest = matches.get(0);
+        List<String> restored = new ArrayList<>();
+        List<String> deleted = new ArrayList<>();
+        Path root = resolveWorkspaceRoot(workspaces, earliest.workspaceId());
+        if (root != null) {
+            try {
+                Path canonicalRoot = root.toRealPath();
+                Path target = canonicalRoot.resolve(earliest.relativePath()).normalize();
+                if (!target.startsWith(canonicalRoot)) {
+                    throw new SecurityException("checkpoint path escapes workspace root: " + earliest.relativePath());
+                }
+                if (earliest.existedBefore()) {
+                    if (target.getParent() != null) Files.createDirectories(target.getParent());
+                    Files.writeString(target, earliest.beforeContent() == null ? "" : earliest.beforeContent(),
+                            StandardCharsets.UTF_8);
+                    restored.add(earliest.relativePath());
+                } else {
+                    if (Files.deleteIfExists(target)) {
+                        deleted.add(earliest.relativePath());
+                    }
+                }
+            } catch (IOException e) {
+                throw new IllegalStateException("failed to rewind file " + earliest.relativePath(), e);
+            }
+        }
+        if (auditLogger != null) {
+            auditLogger.logAllowed(SecurityContext.get(), "CHECKPOINT_REWIND_FILE", "run", runId,
+                    "path=" + earliest.relativePath());
+        }
+        return Map.of("runId", runId, "relativePath", earliest.relativePath(),
+                "restoredFiles", restored, "deletedFiles", deleted);
+    }
+
     private static Path resolveWorkspaceRoot(WorkspaceRegistry workspaces, String workspaceId) {
         if (workspaces == null) return null;
         if (workspaceId != null && !workspaceId.isBlank()) {

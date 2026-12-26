@@ -191,7 +191,7 @@ public final class SkillController {
 
     private void requireSkillAdministrator() {
         var principal = SecurityContext.get();
-        if (principal != null && !principal.hasRole("admin") && !principal.hasRole("system"))
+        if (principal != null && !principal.isAdmin() && !principal.hasRole("system"))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "tenant administrator role required");
     }
 

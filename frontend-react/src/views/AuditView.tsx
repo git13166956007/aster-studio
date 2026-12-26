@@ -50,6 +50,22 @@ export default function AuditView() {
     URL.revokeObjectURL(url);
   }
 
+  async function exportCsv() {
+    setError("");
+    try {
+      const csv = await api.auditExportCsv({ outcome });
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `aster-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "导出 CSV 失败");
+    }
+  }
+
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
@@ -57,6 +73,9 @@ export default function AuditView() {
           title="审计日志"
           actions={
             <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" disabled={!rows.length} onClick={() => void exportCsv()}>
+                <Download className="size-4" />导出 CSV
+              </Button>
               <Button variant="outline" size="sm" disabled={!rows.length} onClick={exportJson}>
                 <Download className="size-4" />导出 JSON
               </Button>

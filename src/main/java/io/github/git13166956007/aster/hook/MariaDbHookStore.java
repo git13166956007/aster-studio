@@ -142,6 +142,6 @@ public final class MariaDbHookStore implements HookStore {
     }
 
     private Connection connection() throws SQLException {
-        return DriverManager.getConnection(jdbcUrl, username, password);
+        return io.github.git13166956007.aster.persistence.MariaDbConnectionPool.getConnection(jdbcUrl, username, password);
     }
 }

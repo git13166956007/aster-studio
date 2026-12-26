@@ -13,4 +13,20 @@ public record Principal(String userId, String tenantId, Set<String> roles) {
     public boolean hasRole(String role) {
         return roles.contains(role);
     }
+
+    public boolean isSuperAdmin() {
+        return roles.contains("super_admin");
+    }
+
+    public boolean isAdmin() {
+        return roles.contains("admin") || roles.contains("tenant_admin") || roles.contains("super_admin");
+    }
+
+    public boolean isWorkspaceAdmin() {
+        return isAdmin() || roles.contains("workspace_admin");
+    }
+
+    public boolean isAuditor() {
+        return isAdmin() || roles.contains("auditor");
+    }
 }

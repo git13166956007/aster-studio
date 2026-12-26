@@ -340,10 +340,10 @@ public final class PlanRegistry {
         if (workspaces != null && plan.workspaceId() != null
                 && workspaces.membership(plan.workspaceId()) == null) return false;
         if (plan.ownerUserId() == null || plan.ownerUserId().isBlank()) {
-            return principal != null && principal.hasRole("admin");
+            return principal != null && principal.isAdmin();
         }
         return principal == null ? "local".equals(plan.ownerUserId())
-                : principal.userId().equals(plan.ownerUserId()) || principal.hasRole("admin");
+                : principal.userId().equals(plan.ownerUserId()) || principal.isAdmin();
     }
 
     private static String currentUserId() {

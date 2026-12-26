@@ -32,9 +32,17 @@ public final class InMemoryConversationStore implements ConversationStore {
 
     @Override
     public synchronized String open(String conversationId, String title, String workspaceId) throws Exception {
+        return open(conversationId, title, workspaceId, null, ConversationInfo.VISIBILITY_WORKSPACE);
+    }
+
+    @Override
+    public synchronized String open(String conversationId, String title, String workspaceId,
+                                    String ownerUserId, String visibility) throws Exception {
         String id = conversationId == null || conversationId.trim().isEmpty()
                 ? UUID.randomUUID().toString() : conversationId.trim();
         String normalizedTitle = title == null || title.trim().isEmpty() ? "New conversation" : title.trim();
+        String normalizedVisibility = ConversationInfo.normalizeVisibility(visibility);
+        String resolvedOwner = resolveOwner(ownerUserId);
         Instant now = Instant.now();
         ConversationInfo existing = infos.get(key(id));
         if (existing != null && !eventLog.activeSession(id))
@@ -43,10 +51,26 @@ public final class InMemoryConversationStore implements ConversationStore {
                 && !existing.workspaceId().equals(workspaceId)) {
             throw new IllegalArgumentException("conversation belongs to another workspace");
         }
-        if (infos.putIfAbsent(key(id), new ConversationInfo(id, normalizedTitle, 0, now, now, workspaceId)) == null) {
+        if (infos.putIfAbsent(key(id), new ConversationInfo(id, normalizedTitle, 0, now, now,
+                workspaceId, resolvedOwner, normalizedVisibility)) == null) {
             eventLog.append(id, SessionEventTypes.CREATED, objectMapper.createObjectNode().put("title", normalizedTitle));
         }
         return id;
+    }
+
+    @Override
+    public synchronized void updateVisibility(String conversationId, String visibility) {
+        ConversationInfo current = requireInfo(conversationId);
+        String normalized = ConversationInfo.normalizeVisibility(visibility);
+        infos.put(key(conversationId), new ConversationInfo(current.id(), current.title(), current.messageCount(),
+                current.createdAt(), Instant.now(), current.workspaceId(), current.ownerUserId(), normalized));
+    }
+
+    private static String resolveOwner(String ownerUserId) {
+        if (ownerUserId != null && !ownerUserId.isBlank()) return ownerUserId.trim();
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+        if (principal != null && !"anonymous".equals(principal.userId())) return principal.userId();
+        return null;
     }
 
     @Override
@@ -62,7 +86,7 @@ public final class InMemoryConversationStore implements ConversationStore {
             throw new IllegalArgumentException("conversation belongs to another workspace");
         }
         infos.put(key(conversationId), new ConversationInfo(current.id(), current.title(), current.messageCount(),
-                current.createdAt(), current.updatedAt(), workspaceId));
+                current.createdAt(), current.updatedAt(), workspaceId, current.ownerUserId(), current.visibility()));
     }
 
     @Override
@@ -88,7 +112,7 @@ public final class InMemoryConversationStore implements ConversationStore {
     public synchronized void rename(String conversationId, String title) throws Exception {
         ConversationInfo current = requireInfo(conversationId);
         infos.put(key(conversationId), new ConversationInfo(current.id(), title.trim(), current.messageCount(),
-                current.createdAt(), Instant.now(), current.workspaceId()));
+                current.createdAt(), Instant.now(), current.workspaceId(), current.ownerUserId(), current.visibility()));
         eventLog.append(conversationId, SessionEventTypes.RENAMED,
                 objectMapper.createObjectNode().put("title", title.trim()));
     }
@@ -142,7 +166,7 @@ public final class InMemoryConversationStore implements ConversationStore {
         if (eventType == null) return;
         ConversationInfo current = infos.get(key(conversationId));
         infos.put(key(conversationId), new ConversationInfo(current.id(), current.title(), current.messageCount() + 1,
-                current.createdAt(), Instant.now(), current.workspaceId()));
+                current.createdAt(), Instant.now(), current.workspaceId(), current.ownerUserId(), current.visibility()));
     }
 
     @Override
@@ -161,7 +185,8 @@ public final class InMemoryConversationStore implements ConversationStore {
         ConversationInfo info = infos.get(key(conversationId));
         if (info == null) return null;
         String generation = eventLog.sessionGeneration(conversationId);
-        return generation == null ? null : new SourceIdentity(info.workspaceId(), generation);
+        return generation == null ? null
+                : new SourceIdentity(info.workspaceId(), generation, info.ownerUserId(), info.visibility());
     }
 
     @Override
@@ -177,7 +202,8 @@ public final class InMemoryConversationStore implements ConversationStore {
         String normalizedTitle = title == null || title.trim().isEmpty() ? "New conversation" : title.trim();
         Instant now = Instant.now();
         eventLog.fork(conversationId, target, normalizedTitle, expected.generation(), messages -> {
-            var info = new ConversationInfo(target, normalizedTitle, messages, now, now, expected.workspaceId());
+            var info = new ConversationInfo(target, normalizedTitle, messages, now, now,
+                    expected.workspaceId(), expected.ownerUserId(), expected.visibility());
             if (infos.putIfAbsent(key(target), info) != null)
                 throw new IllegalStateException("fork ID already in use");
         });
@@ -194,7 +220,8 @@ public final class InMemoryConversationStore implements ConversationStore {
         Instant now = Instant.now();
         ChatMessage question = eventLog.forkBeforeUserMessage(conversationId, target, normalizedTitle,
                 expected.generation(), eventId, messages -> {
-                    var info = new ConversationInfo(target, normalizedTitle, messages, now, now, expected.workspaceId());
+                    var info = new ConversationInfo(target, normalizedTitle, messages, now, now,
+                            expected.workspaceId(), expected.ownerUserId(), expected.visibility());
                     if (infos.putIfAbsent(key(target), info) != null)
                         throw new IllegalStateException("fork ID already in use");
                 });
@@ -232,7 +259,8 @@ public final class InMemoryConversationStore implements ConversationStore {
                     if (!versions.contains(original)) versions.add(original);
                     if (!versions.contains(source)) versions.add(source);
                     if (!versions.contains(branch)) versions.add(branch);
-                    var info = new ConversationInfo(target, normalizedTitle, staged.messageCount(), now, now, expected.workspaceId());
+                    var info = new ConversationInfo(target, normalizedTitle, staged.messageCount(), now, now,
+                            expected.workspaceId(), expected.ownerUserId(), expected.visibility());
                     if (infos.putIfAbsent(key(target), info) != null) throw new IllegalStateException("fork ID already in use");
                     retryGroups.put(group, List.copyOf(versions));
                 });
@@ -326,6 +354,6 @@ public final class InMemoryConversationStore implements ConversationStore {
         Instant createdAt = snapshot.createdAt() == null ? fallback.createdAt() : snapshot.createdAt();
         Instant updatedAt = snapshot.updatedAt() == null ? fallback.updatedAt() : snapshot.updatedAt();
         return new ConversationInfo(conversationId, snapshot.title(), snapshot.messages().size(),
-                createdAt, updatedAt, fallback.workspaceId());
+                createdAt, updatedAt, fallback.workspaceId(), fallback.ownerUserId(), fallback.visibility());
     }
 }

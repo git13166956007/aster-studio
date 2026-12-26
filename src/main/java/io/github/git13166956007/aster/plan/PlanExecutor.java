@@ -161,10 +161,12 @@ public final class PlanExecutor implements AutoCloseable {
                     pending.remove(step.id());
                     plans.startStep(id, step.id());
                     String tenant = TenantContext.get();
+                    var stepPrincipal = io.github.git13166956007.aster.security.SecurityContext.get();
                     running.put(step.id(), completions.submit(() -> {
-                        TenantContext.set(tenant);
+                        if (stepPrincipal != null) io.github.git13166956007.aster.security.SecurityContext.set(stepPrincipal);
+                        else TenantContext.set(tenant);
                         try { return executeStep(id, step, apiKey, runId); }
-                        finally { TenantContext.clear(); }
+                        finally { io.github.git13166956007.aster.security.SecurityContext.clear(); }
                     }));
                 }
 

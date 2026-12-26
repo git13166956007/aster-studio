@@ -60,6 +60,16 @@ aster:
     previous-secret-key-file: ${ASTER_PREVIOUS_SECRET_KEY_FILE:.aster-previous-secret-key}
     admin-api-key: ${ASTER_ADMIN_API_KEY:}
     enforce-authentication: ${ASTER_ENFORCE_AUTHENTICATION:false}
+    require-docker-sandbox: ${ASTER_REQUIRE_DOCKER_SANDBOX:false}
+    audit:
+      siem-webhook-url: ${ASTER_AUDIT_SIEM_WEBHOOK_URL:}
+    storage:
+      type: ${ASTER_STORAGE_TYPE:local}
+      s3-endpoint: ${ASTER_STORAGE_S3_ENDPOINT:}
+      s3-region: ${ASTER_STORAGE_S3_REGION:us-east-1}
+      s3-bucket: ${ASTER_STORAGE_S3_BUCKET:}
+      s3-access-key: ${ASTER_STORAGE_S3_ACCESS_KEY:}
+      s3-secret-key: ${ASTER_STORAGE_S3_SECRET_KEY:}
     auth-rate-limit:
       max-failures: ${ASTER_AUTH_RATE_LIMIT_MAX_FAILURES:10}
       failure-window-seconds: ${ASTER_AUTH_RATE_LIMIT_FAILURE_WINDOW_SECONDS:300}
@@ -87,11 +97,17 @@ aster:
     workspace-memory-min-confidence: ${ASTER_RETENTION_WORKSPACE_MEMORY_MIN_CONFIDENCE:0.7}
   tools:
     workspace:
-      enabled: ${ASTER_WORKSPACE_TOOLS_ENABLED:false}
+      enabled: ${ASTER_WORKSPACE_TOOLS_ENABLED:true}
       directory: ${ASTER_WORKSPACE_DIR:.}
       max-read-bytes: ${ASTER_WORKSPACE_MAX_READ_BYTES:1000000}
       max-write-bytes: ${ASTER_WORKSPACE_MAX_WRITE_BYTES:1000000}
       write-enabled: ${ASTER_WORKSPACE_WRITE_ENABLED:false}
+    search:
+      enabled: ${ASTER_SEARCH_TOOLS_ENABLED:true}
+    git:
+      enabled: ${ASTER_GIT_TOOLS_ENABLED:true}
+    patch:
+      enabled: ${ASTER_PATCH_TOOLS_ENABLED:true}
     process:
       enabled: ${ASTER_WORKSPACE_PROCESS_ENABLED:false}
       allowed-commands: ${ASTER_WORKSPACE_PROCESS_COMMANDS:}

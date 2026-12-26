@@ -40,16 +40,36 @@ public class SecurityConfiguration {
     }
 
     @Bean
-    public AuditLogger auditLogger(Environment environment) {
+    public AuditLogger auditLogger(Environment environment, ObjectMapper objectMapper) {
         boolean persistent = Boolean.parseBoolean(environment.getProperty("aster.persistence.enabled", "false"));
-        if (persistent) {
-            return new MariaDbAuditLogger(
-                    environment.getProperty("aster.persistence.jdbc-url"),
-                    environment.getProperty("aster.persistence.username"),
-                    environment.getProperty("aster.persistence.password"),
-                    500);
+        AuditLogger base = persistent
+                ? new MariaDbAuditLogger(
+                        environment.getProperty("aster.persistence.jdbc-url"),
+                        environment.getProperty("aster.persistence.username"),
+                        environment.getProperty("aster.persistence.password"),
+                        500)
+                : new InMemoryAuditLogger(10000);
+        String siemUrl = environment.getProperty("aster.security.audit.siem-webhook-url", "");
+        if (siemUrl != null && !siemUrl.isBlank()) {
+            return new SiemAuditLogger(base, siemUrl, objectMapper);
         }
-        return new InMemoryAuditLogger(10000);
+        return base;
+    }
+
+    @Bean
+    public DlpPolicyStore dlpPolicyStore(Environment environment, ObjectMapper objectMapper) {
+        boolean persistent = Boolean.parseBoolean(environment.getProperty("aster.persistence.enabled", "false"));
+        if (!persistent) return new InMemoryDlpPolicyStore();
+        return new MariaDbDlpPolicyStore(
+                environment.getProperty("aster.persistence.jdbc-url"),
+                environment.getProperty("aster.persistence.username"),
+                environment.getProperty("aster.persistence.password"),
+                objectMapper);
+    }
+
+    @Bean
+    public DlpService dlpService(DlpPolicyStore dlpPolicyStore) {
+        return new DlpService(dlpPolicyStore);
     }
 
     @Bean

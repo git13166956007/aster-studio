@@ -58,7 +58,7 @@ public final class AdaptivePlanService {
 
     public Plan create(String prompt, String apiKey, String agentId, String modelId,
                        boolean approvalRequired, Integer maxSteps) throws Exception {
-        return create(prompt, apiKey, agentId, modelId, approvalRequired, maxSteps, 1);
+        return create(prompt, apiKey, agentId, modelId, approvalRequired, maxSteps, 4);
     }
 
     public Plan create(String prompt, String apiKey, String agentId, String modelId,
@@ -110,7 +110,7 @@ public final class AdaptivePlanService {
             stepNo++;
         }
         return plans.create(title, goal, agentId, modelId, approvalRequired,
-                maxConcurrency == null ? 1 : maxConcurrency, steps);
+                maxConcurrency == null ? 4 : maxConcurrency, steps);
     }
 
     private static String planningPrompt(String prompt, int stepLimit) {
@@ -122,7 +122,8 @@ public final class AdaptivePlanService {
                 + "\"modelId\":\"optional model profile id\",\"maxTurns\":8,\"maxToolCalls\":64,"
                 + "\"timeoutSeconds\":300,\"maxDepth\":4,\"priority\":50,\"costWeight\":1.0,"
                 + "\"maxConcurrentRuns\":4,\"capabilityTags\":[],\"allowedToolNames\":[],\"skillIds\":[]}}]}"
-                + " No Markdown, no code fence, no commentary. Use at most " + stepLimit + " ordered steps.\n\nTask:\n" + prompt.trim();
+                + " No Markdown, no code fence, no commentary. Use at most " + stepLimit + " ordered steps. "
+                + "Leave dependsOn empty ([]) for independent steps so they run in parallel; list 1-based prerequisite step numbers for steps that must run serially after earlier steps.\n\nTask:\n" + prompt.trim();
     }
 
     private String createDynamicSubAgent(JsonNode step, String title, String instruction, String modelId) {

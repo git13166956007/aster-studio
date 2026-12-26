@@ -206,3 +206,37 @@ export function formatToolValue(value: unknown) {
   if (typeof value === "string") return value;
   return JSON.stringify(value ?? {});
 }
+
+export type AskUserPrompt = {
+  question: string;
+  options: string[];
+  multiSelect: boolean;
+  recommended?: string;
+};
+
+export function pendingAskUser(steps: ProcessStep[] | undefined): AskUserPrompt | null {
+  if (!steps?.length) return null;
+  const last = [...steps].reverse().find((step) => step.kind === "tool" && step.label === "ask_user" && step.result);
+  if (!last?.result) return null;
+  try {
+    const parsed = JSON.parse(last.result);
+    if (
+      parsed?.type === "ask_user"
+      && typeof parsed.question === "string"
+      && parsed.question.trim().length > 0
+      && Array.isArray(parsed.options)
+    ) {
+      const options = parsed.options.filter((item: unknown): item is string => typeof item === "string" && item.trim().length > 0);
+      if (options.length < 2) return null;
+      return {
+        question: parsed.question.trim(),
+        options,
+        multiSelect: Boolean(parsed.multiSelect),
+        recommended: typeof parsed.recommended === "string" && parsed.recommended.trim() ? parsed.recommended.trim() : undefined,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}

@@ -60,4 +60,32 @@ class CheckpointServiceTest {
         assertThat(Files.readString(existing)).isEqualTo("line1\nline2\n");
         assertThat(Files.exists(created)).isFalse();
     }
+
+    @Test
+    void rewindsSingleFileWithoutAffectingOthers(@TempDir Path tempDir) throws Exception {
+        TenantContext.set("tenant-a");
+        WorkspaceRegistry workspaces = new WorkspaceRegistry(new InMemoryWorkspaceStore(),
+                tempDir.toString(), 100000L, 100000L, true, 30, 100000L, java.util.Set.of());
+        String wsId = workspaces.active().id();
+
+        Path fileA = tempDir.resolve("a.txt");
+        Path fileB = tempDir.resolve("b.txt");
+        Files.writeString(fileA, "orig-a\n", StandardCharsets.UTF_8);
+        Files.writeString(fileB, "orig-b\n", StandardCharsets.UTF_8);
+
+        CheckpointService service = new CheckpointService(new InMemoryCheckpointStore());
+
+        var snapA = service.captureBefore(tempDir, fileA);
+        Files.writeString(fileA, "mod-a\n", StandardCharsets.UTF_8);
+        service.recordAfter("run-2", wsId, snapA);
+
+        var snapB = service.captureBefore(tempDir, fileB);
+        Files.writeString(fileB, "mod-b\n", StandardCharsets.UTF_8);
+        service.recordAfter("run-2", wsId, snapB);
+
+        Map<String, Object> result = service.rewindFile("run-2", "a.txt", workspaces, new InMemoryAuditLogger(50));
+        assertThat((List<?>) result.get("restoredFiles")).hasSize(1);
+        assertThat(Files.readString(fileA)).isEqualTo("orig-a\n");
+        assertThat(Files.readString(fileB)).isEqualTo("mod-b\n");
+    }
 }

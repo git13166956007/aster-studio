@@ -22,10 +22,10 @@ export function ContextUsage({ context, hasConversation, loading, error, busy, c
   const label = percentage == null ? "上下文" : `上下文 ${Math.round(percentage)}%`;
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <button type="button" aria-label={`${label}，查看历史消息预算`}
-        className="flex h-9 shrink-0 items-center gap-1.5 rounded-full border bg-background px-3 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-        <CircleGauge className="size-4" aria-hidden="true" />
-        <span>{label}</span>
+      <button type="button" title={label} aria-label={`${label}，查看历史消息预算`}
+        className="flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+        <CircleGauge className="size-3.5" aria-hidden="true" />
+        {percentage != null ? <span className="tabular-nums">{Math.round(percentage)}%</span> : null}
       </button>
     </DropdownMenuTrigger>
     <DropdownMenuContent side="top" align="end" className="w-72 max-w-[calc(100vw-2rem)] rounded-xl p-4">

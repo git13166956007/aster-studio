@@ -242,7 +242,7 @@ public final class MariaDbSessionEventLog implements SessionEventLog {
     }
 
     private Connection connection() throws SQLException {
-        return DriverManager.getConnection(jdbcUrl, username, password);
+        return io.github.git13166956007.aster.persistence.MariaDbConnectionPool.getConnection(jdbcUrl, username, password);
     }
 
     private void ensureSchema() {
@@ -287,6 +287,12 @@ public final class MariaDbSessionEventLog implements SessionEventLog {
             try (PreparedStatement alter = connection.prepareStatement(
                     "ALTER TABLE aster_session_event_head ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(128) NOT NULL DEFAULT 'default'")) {
                 alter.executeUpdate();
+            }
+            try (PreparedStatement index = connection.prepareStatement(
+                    "ALTER TABLE aster_session_event ADD INDEX IF NOT EXISTS idx_aster_session_event_tenant_type (tenant_id, event_type, session_id, sequence_no)")) {
+                index.executeUpdate();
+            } catch (SQLException ignored) {
+                // Index creation is a best-effort performance optimization.
             }
         } catch (SQLException exception) {
             throw new IllegalStateException("failed to initialize session event schema", exception);

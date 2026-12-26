@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -31,7 +32,11 @@ public final class CheckpointController {
     }
 
     @PostMapping("/{runId}/rewind")
-    public Map<String, Object> rewind(@PathVariable String runId) {
+    public Map<String, Object> rewind(@PathVariable String runId,
+                                      @RequestParam(value = "path", required = false) String path) {
+        if (path != null && !path.isBlank()) {
+            return checkpointService.rewindFile(runId, path, workspaces, auditLogger);
+        }
         return checkpointService.rewindRun(runId, workspaces, auditLogger);
     }
 }

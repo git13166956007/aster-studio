@@ -109,6 +109,12 @@ public final class AsterController {
                 thread.setDaemon(true);
                 return thread;
             });
+    private static final java.util.concurrent.ScheduledExecutorService SSE_HEARTBEAT =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread thread = new Thread(task, "aster-sse-heartbeat");
+                thread.setDaemon(true);
+                return thread;
+            });
     private static final int MEMORY_EXTRACTION_QUEUE = 128;
     private static final java.util.concurrent.ExecutorService MEMORY_EXTRACTOR =
             new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
@@ -152,6 +158,30 @@ public final class AsterController {
     private final ChatTurnManager chatTurnManager;
     private final RunSnapshotService runSnapshotService;
     private final io.github.git13166956007.aster.attachment.AttachmentService attachmentService;
+    private volatile io.github.git13166956007.aster.security.DlpService dlpService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setDlpService(io.github.git13166956007.aster.security.DlpService dlpService) {
+        this.dlpService = dlpService;
+    }
+
+    private String inspectAndSanitizePrompt(String message, String conversationId) {
+        var service = this.dlpService;
+        if (service == null || message == null || message.isEmpty()) return message;
+        var result = service.inspect(io.github.git13166956007.aster.security.TenantContext.get(), message);
+        if (result.blocked()) {
+            auditLogger.logDenied(SecurityContext.get(), "DLP_BLOCKED", "conversation", conversationId,
+                    "categories=" + result.matchedCategories());
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "消息触发数据防泄露（DLP）策略，包含敏感信息：" + String.join(", ", result.matchedCategories()));
+        }
+        if (result.modified()) {
+            auditLogger.logAllowed(SecurityContext.get(), "DLP_REDACTED", "conversation", conversationId,
+                    "categories=" + result.matchedCategories());
+            return result.sanitizedText();
+        }
+        return message;
+    }
 
     public AsterController(AsterRuntime runtime, AgentLoop agentLoop, ContextManager contextManager,
                          ToolRegistry toolRegistry, McpServerRegistry mcpServerRegistry,
@@ -249,13 +279,64 @@ public final class AsterController {
     public java.util.List<io.github.git13166956007.aster.security.AuditEvent> audit() {
         io.github.git13166956007.aster.security.Principal principal =
                 io.github.git13166956007.aster.security.SecurityContext.get();
-        if (principal != null && !principal.hasRole("admin")) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "admin role required");
+        if (principal != null && !principal.isAuditor()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "admin or auditor role required");
         }
         if (principal == null) {
             return auditLogger.recentForTenant("default");
         }
         return auditLogger.recentForTenant(principal.tenantId());
+    }
+
+    @GetMapping("/audit/export")
+    public ResponseEntity<String> exportAudit(
+            @RequestParam(defaultValue = "json") String format,
+            @RequestParam(required = false) String outcome,
+            @RequestParam(required = false) String userId,
+            @RequestParam(required = false) String action) throws Exception {
+        io.github.git13166956007.aster.security.Principal principal =
+                io.github.git13166956007.aster.security.SecurityContext.get();
+        if (principal != null && !principal.isAuditor()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "admin or auditor role required");
+        }
+        String tenantId = principal == null ? "default" : principal.tenantId();
+        var events = auditLogger.recentForTenant(tenantId).stream()
+                .filter(e -> outcome == null || outcome.isBlank() || outcome.equalsIgnoreCase(e.outcome()))
+                .filter(e -> userId == null || userId.isBlank() || userId.equals(e.userId()))
+                .filter(e -> action == null || action.isBlank() || action.equalsIgnoreCase(e.action()))
+                .toList();
+        if ("csv".equalsIgnoreCase(format)) {
+            StringBuilder csv = new StringBuilder();
+            csv.append("id,timestamp,tenantId,userId,action,resourceType,resourceId,outcome,detail\n");
+            for (var e : events) {
+                csv.append(csvCell(e.id())).append(',')
+                        .append(csvCell(e.timestamp() == null ? "" : e.timestamp().toString())).append(',')
+                        .append(csvCell(e.tenantId())).append(',')
+                        .append(csvCell(e.userId())).append(',')
+                        .append(csvCell(e.action())).append(',')
+                        .append(csvCell(e.resourceType())).append(',')
+                        .append(csvCell(e.resourceId())).append(',')
+                        .append(csvCell(e.outcome())).append(',')
+                        .append(csvCell(e.detail())).append('\n');
+            }
+            return ResponseEntity.ok()
+                    .header("Content-Disposition", "attachment; filename=\"aster-audit.csv\"")
+                    .contentType(MediaType.parseMediaType("text/csv; charset=utf-8"))
+                    .body(csv.toString());
+        }
+        return ResponseEntity.ok()
+                .header("Content-Disposition", "attachment; filename=\"aster-audit.json\"")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(objectMapper.writeValueAsString(events));
+    }
+
+    private static String csvCell(String value) {
+        if (value == null) return "";
+        String escaped = value.replace("\"", "\"\"");
+        if (escaped.contains(",") || escaped.contains("\"") || escaped.contains("\n") || escaped.contains("\r")) {
+            return "\"" + escaped + "\"";
+        }
+        return escaped;
     }
 
     @GetMapping("/tools")
@@ -644,9 +725,30 @@ public final class AsterController {
     public java.util.Map<String, String> createConversation(@RequestBody CreateConversationRequest request) throws Exception {
         if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "workspace ID is required");
         try {
-            return java.util.Map.of("id", contextManager.createInWorkspace(request.workspaceId(), "新会话"));
+            return java.util.Map.of("id", contextManager.createInWorkspace(
+                    request.workspaceId(), "新会话", request.visibility()));
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        }
+    }
+
+    @PatchMapping("/conversations/{id}/visibility")
+    public ConversationInfo updateConversationVisibility(@PathVariable String id,
+                                                         @RequestBody ConversationVisibilityRequest request) throws Exception {
+        if (request == null || request.visibility() == null || request.visibility().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "visibility is required");
+        }
+        try {
+            ConversationInfo updated = contextManager.updateVisibility(id, request.visibility());
+            auditLogger.logAllowed(SecurityContext.get(), "CONVERSATION_VISIBILITY_UPDATE",
+                    "conversation", id, "visibility=" + updated.visibility());
+            return updated;
+        } catch (SecurityException exception) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, exception.getMessage(), exception);
+        } catch (IllegalArgumentException exception) {
+            HttpStatus status = exception.getMessage() != null && exception.getMessage().startsWith("unknown conversation:")
+                    ? HttpStatus.NOT_FOUND : HttpStatus.BAD_REQUEST;
+            throw new ResponseStatusException(status, exception.getMessage(), exception);
         }
     }
 
@@ -963,11 +1065,9 @@ public final class AsterController {
     public java.util.List<Run> runs(@RequestParam(required = false) String conversationId,
                                     @RequestParam(required = false) String planId,
                                     @RequestParam(required = false) String parentRunId) throws Exception {
-        return runManager.list().stream()
-                .filter(this::canAccessRun)
-                .filter(run -> conversationId == null || conversationId.equals(run.conversationId()))
-                .filter(run -> planId == null || planId.equals(run.planId()))
-                .filter(run -> parentRunId == null || parentRunId.equals(run.parentRunId()))
+        java.util.Map<String, Boolean> workspaceAccess = new java.util.HashMap<>();
+        return runManager.list(conversationId, planId, parentRunId).stream()
+                .filter(run -> canAccessRun(run, workspaceAccess))
                 .toList();
     }
 
@@ -1161,6 +1261,7 @@ public final class AsterController {
         if (Boolean.TRUE.equals(request.approved())) {
             applyApprovalScope(run, request.scope(), id);
         }
+        auditCrossUserApproval(run, id, Boolean.TRUE.equals(request.approved()));
         try {
             AgentRunResult result = run.planId() == null
                     ? agentLoop.resumeApproval(id, request.approved(), request.apiKey())
@@ -1197,6 +1298,7 @@ public final class AsterController {
         if (Boolean.TRUE.equals(request.approved())) {
             applyApprovalScope(run, request.scope(), id);
         }
+        auditCrossUserApproval(run, id, Boolean.TRUE.equals(request.approved()));
         SseEmitter emitter = new SseEmitter(0L);
         emitter.onTimeout(emitter::complete);
         io.github.git13166956007.aster.security.Principal principal =
@@ -1290,7 +1392,7 @@ public final class AsterController {
                     .toList();
             return planRegistry.create(request.title(), request.goal(), request.agentId(), request.modelId(),
                     request.approvalRequired() == null || request.approvalRequired(),
-                    request.maxConcurrency() == null ? 1 : request.maxConcurrency(), steps);
+                    request.maxConcurrency() == null ? 4 : request.maxConcurrency(), steps);
         } catch (IllegalArgumentException exception) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
         }
@@ -1414,10 +1516,16 @@ public final class AsterController {
                     modelContextWindow(request.modelId(), request.agentId()),
                     modelTokenizer(request.modelId(), request.agentId()));
             appendUserMessage(conversationId, request, files);
-            AgentRunResult result = agentLoop.runDetailed(request.message(), request.apiKey(), history, request.modelId(),
-                    request.agentId(), mode, "conversation", conversationId,
-                    chatRunContext(conversationId, request, turn == null ? null : turn.turn().rootRunId()).withAttachments(files),
-                    approvalMode, reasoningEffort);
+            String sanitizedMessage = inspectAndSanitizePrompt(request.message(), conversationId);
+            String wsId = null;
+            try { wsId = contextManager.workspaceId(conversationId); } catch (Exception ignored) { }
+            AgentRunResult result;
+            try (AutoCloseable ignoredScope = io.github.git13166956007.aster.model.ModelRouter.withWorkspaceScope(wsId)) {
+                result = agentLoop.runDetailed(sanitizedMessage, request.apiKey(), history, request.modelId(),
+                        request.agentId(), mode, "conversation", conversationId,
+                        chatRunContext(conversationId, request, turn == null ? null : turn.turn().rootRunId()).withAttachments(files),
+                        approvalMode, reasoningEffort);
+            }
             if (turn != null) {
                 chatTurnManager.updateRootRun(turn.turn().id(), result.runId(),
                         result.pendingApproval() == null ? "COMPLETED" : "WAITING_APPROVAL");
@@ -1461,6 +1569,12 @@ public final class AsterController {
         String reasoningEffort = requestedReasoningEffort(request.reasoningEffort());
         try {
             conversationId = contextManager.open(request.conversationId(), request.message());
+            String sanitizedMessage = inspectAndSanitizePrompt(request.message(), conversationId);
+            if (!sanitizedMessage.equals(request.message())) {
+                request = new ChatRequest(sanitizedMessage, request.apiKey(), request.conversationId(), request.modelId(),
+                        request.agentId(), request.mode(), request.requestId(), request.permissionMode(),
+                        request.reasoningEffort(), request.attachmentIds());
+            }
             files = attachmentService.resolve(conversationId, request.attachmentIds());
             turn = claimTurn(conversationId, request);
             if (turn != null && turn.duplicate()) {
@@ -1516,8 +1630,11 @@ public final class AsterController {
             var tokenizer = modelTokenizer(retry.modelId(), retry.agentId());
             var history = contextManager.windowBeforeUserMessage(id, eventId, modelWindow, tokenizer).messages();
             contextManager.assertRetryAttachmentsSupported(id, eventId);
-            java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> files = java.util.List.of();
             var branch = contextManager.createRetryBranch(id, eventId, retry.requestId());
+            java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> files =
+                    !question.attachments().isEmpty() && attachmentService != null
+                            ? attachmentService.copyToConversation(branch.conversationId(), question.attachments())
+                            : java.util.List.of();
             var request = new ChatRequest(question.content(), retry.apiKey(), branch.conversationId(), retry.modelId(),
                     retry.agentId(), retry.mode(), retry.requestId(), retry.permissionMode(), retry.reasoningEffort(),
                     files.stream().map(io.github.git13166956007.aster.attachment.ChatAttachment::fileId).toList());
@@ -1550,8 +1667,25 @@ public final class AsterController {
             java.util.List<ChatMessage> history,
             java.util.List<io.github.git13166956007.aster.attachment.ChatAttachment> files,
             ChatTurnManager.ClaimResult turn, AgentMode mode, ApprovalMode approvalMode, String reasoningEffort) {
-        SseEmitter emitter = new SseEmitter(180_000L);
-        emitter.onTimeout(emitter::complete);
+        SseEmitter emitter = new SseEmitter(600_000L);
+        java.util.concurrent.ScheduledFuture<?> heartbeat = SSE_HEARTBEAT.scheduleAtFixedRate(() -> {
+            synchronized (emitter) {
+                try {
+                    emitter.send(SseEmitter.event().comment("keepalive"));
+                } catch (Exception ignored) {
+                    // Emitter is already closed or client disconnected.
+                }
+            }
+        }, 10, 10, java.util.concurrent.TimeUnit.SECONDS);
+        Runnable stopHeartbeat = () -> heartbeat.cancel(false);
+        emitter.onCompletion(stopHeartbeat);
+        emitter.onTimeout(() -> {
+            stopHeartbeat.run();
+            synchronized (emitter) {
+                emitter.complete();
+            }
+        });
+        emitter.onError(ignored -> stopHeartbeat.run());
         String tenant = io.github.git13166956007.aster.security.TenantContext.get();
         var principal = io.github.git13166956007.aster.security.SecurityContext.get();
         String finalConversationId = conversationId;
@@ -1567,10 +1701,14 @@ public final class AsterController {
             if (principal != null) io.github.git13166956007.aster.security.SecurityContext.set(principal);
             else io.github.git13166956007.aster.security.TenantContext.set(tenant);
             try {
-                AgentRunResult result = agentLoop.runStreaming(request.message(), request.apiKey(), finalHistory,
-                        request.modelId(), request.agentId(), mode, "conversation", finalConversationId,
-                        chatRunContext(finalConversationId, request, claimedRunId).withAttachments(files),
-                        approvalMode, reasoningEffort,
+                String wsId = null;
+                try { wsId = contextManager.workspaceId(finalConversationId); } catch (Exception ignored) { }
+                AgentRunResult result;
+                try (AutoCloseable ignoredScope = io.github.git13166956007.aster.model.ModelRouter.withWorkspaceScope(wsId)) {
+                    result = agentLoop.runStreaming(request.message(), request.apiKey(), finalHistory,
+                            request.modelId(), request.agentId(), mode, "conversation", finalConversationId,
+                            chatRunContext(finalConversationId, request, claimedRunId).withAttachments(files),
+                            approvalMode, reasoningEffort,
                         new AgentStreamListener() {
                     @Override
                     public void onText(String delta) {
@@ -1596,6 +1734,7 @@ public final class AsterController {
                         send(emitter, "tool_result", result);
                     }
                 });
+                }
                 if (turnId != null) {
                     chatTurnManager.updateRootRun(turnId, result.runId(),
                             result.pendingApproval() == null ? "COMPLETED" : "WAITING_APPROVAL");
@@ -1608,7 +1747,10 @@ public final class AsterController {
                 }
                 send(emitter, "done", new StreamResponse(finalConversationId, result.answer(), result.trace(), result.turns(),
                         result.runId(), result.pendingApproval()));
-                emitter.complete();
+                stopHeartbeat.run();
+                synchronized (emitter) {
+                    emitter.complete();
+                }
             } catch (Exception exception) {
                 if (turnId != null) {
                     try {
@@ -1621,8 +1763,12 @@ public final class AsterController {
                         .error("Chat stream failed for run {}", claimedRunId, exception);
                 send(emitter, "error", new ErrorResponse(
                         io.github.git13166956007.aster.agent.FailureMessage.describe(exception)));
-                emitter.complete();
+                stopHeartbeat.run();
+                synchronized (emitter) {
+                    emitter.complete();
+                }
             } finally {
+                stopHeartbeat.run();
                 io.github.git13166956007.aster.security.SecurityContext.clear();
             }
         });
@@ -1634,10 +1780,12 @@ public final class AsterController {
     }
 
     private static void send(SseEmitter emitter, String event, Object data) {
-        try {
-            emitter.send(SseEmitter.event().name(event).data(data));
-        } catch (Exception ignored) {
-            emitter.completeWithError(ignored);
+        synchronized (emitter) {
+            try {
+                emitter.send(SseEmitter.event().name(event).data(data));
+            } catch (Exception ignored) {
+                emitter.completeWithError(ignored);
+            }
         }
     }
 
@@ -1778,9 +1926,13 @@ public final class AsterController {
 
     private void compactConversationIfNeeded(String conversationId, ChatRequest request) {
         try {
+            int maxWindow = modelContextWindow(request.modelId(), request.agentId());
+            var tokenizer = modelTokenizer(request.modelId(), request.agentId());
+            ContextWindow window = contextManager.window(conversationId, maxWindow, tokenizer);
+            boolean overThreshold = window.maxTokens() > 0
+                    && window.estimatedTokens() >= (int) (window.maxTokens() * 0.8);
             contextManager.compact(conversationId, chatModel, request.apiKey(), request.modelId(),
-                    modelContextWindow(request.modelId(), request.agentId()),
-                    modelTokenizer(request.modelId(), request.agentId()));
+                    maxWindow, tokenizer, overThreshold);
         } catch (Exception ignored) {
             // Context compaction is best effort; truncation remains the fallback when the model is unavailable.
         }
@@ -1836,21 +1988,37 @@ public final class AsterController {
     }
 
     private boolean canAccessRun(Run run) {
+        return canAccessRun(run, null);
+    }
+
+    private boolean canAccessRun(Run run, java.util.Map<String, Boolean> workspaceAccess) {
         if (run == null) return false;
         String workspaceId = run.workspaceId();
         if (workspaceId == null && run.conversationId() != null) {
             try { workspaceId = contextManager.workspaceId(run.conversationId()); }
             catch (Exception ignored) { }
         }
-        if (workspaceId != null && workspaceRegistry.membership(workspaceId) == null) return false;
+        if (workspaceId != null) {
+            boolean allowed = workspaceAccess == null
+                    ? workspaceRegistry.membership(workspaceId) != null
+                    : workspaceAccess.computeIfAbsent(workspaceId,
+                            id -> workspaceRegistry.membership(id) != null);
+            if (!allowed) return false;
+        }
         if (run.userId() == null || run.userId().isBlank()) {
             var principalForLegacy = SecurityContext.get();
-            return principalForLegacy != null && (principalForLegacy.hasRole("admin")
+            return principalForLegacy != null && (principalForLegacy.isAdmin()
                     || principalForLegacy.hasRole("system"));
         }
         var principal = SecurityContext.get();
-        return principal == null || principal.userId().equals(run.userId())
-                || principal.hasRole("admin");
+        if (principal == null || principal.userId().equals(run.userId()) || principal.isAdmin()) {
+            return true;
+        }
+        if (workspaceId != null) {
+            var member = workspaceRegistry.membership(workspaceId);
+            return member != null && ("owner".equals(member.role()) || "admin".equals(member.role()));
+        }
+        return false;
     }
 
     private boolean canAccessSubAgentSession(SubAgentSession session) {
@@ -1883,7 +2051,13 @@ public final class AsterController {
     public record RetryChatRequest(String apiKey, String modelId, String agentId, String mode,
                                    String requestId, String permissionMode, String reasoningEffort) { }
 
-    public record CreateConversationRequest(String workspaceId) { }
+    public record CreateConversationRequest(String workspaceId, String visibility) {
+        public CreateConversationRequest(String workspaceId) {
+            this(workspaceId, null);
+        }
+    }
+
+    public record ConversationVisibilityRequest(String visibility) { }
 
     public record ChatRequest(String message, String apiKey, String conversationId, String modelId,
                               String agentId, String mode, String requestId, String permissionMode, String reasoningEffort,
@@ -2025,11 +2199,22 @@ public final class AsterController {
                     "conversationId=" + run.conversationId());
         } else if ("always".equalsIgnoreCase(scope)) {
             io.github.git13166956007.aster.security.Principal principal = SecurityContext.get();
-            if (principal == null || principal.hasRole("admin")) {
+            if (principal == null || principal.isAdmin()) {
                 toolRegistry.setApprovalRequired(pending.toolName(), false);
                 auditLogger.logAllowed(principal, "TOOL_APPROVAL_ALWAYS", "tool", pending.toolName(),
                         "approval requirement disabled");
             }
+        }
+    }
+
+    private void auditCrossUserApproval(Run run, String runId, boolean approved) {
+        var principal = SecurityContext.get();
+        String approver = principal == null ? "anonymous" : principal.userId();
+        String requester = run.userId() == null ? "unknown" : run.userId();
+        if (!approver.equals(requester)) {
+            auditLogger.log(principal, approved ? "TOOL_APPROVAL_CROSS_USER_ALLOW" : "TOOL_APPROVAL_CROSS_USER_DENY",
+                    "run", runId, approved ? "ALLOWED" : "DENIED",
+                    "requester=" + requester + ",approver=" + approver);
         }
     }
 

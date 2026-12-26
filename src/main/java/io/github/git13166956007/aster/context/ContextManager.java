@@ -20,6 +20,11 @@ public final class ContextManager {
     private final int maxProviderTokens;
     private final WorkspaceRegistry workspaces;
     private final Map<String, ContextProvider> providers = new ConcurrentHashMap<String, ContextProvider>();
+    private volatile io.github.git13166956007.aster.hook.HookEngine hookEngine;
+
+    public void setHookEngine(io.github.git13166956007.aster.hook.HookEngine hookEngine) {
+        this.hookEngine = hookEngine;
+    }
 
     public ContextManager(ConversationStore store, int maxHistoryMessages) {
         this(store, maxHistoryMessages, 12000);
@@ -111,7 +116,7 @@ public final class ContextManager {
         String workspaceId = null;
         if (normalizedId != null && !normalizedId.isBlank()) {
             var existing = store.sourceIdentity(normalizedId);
-            if (existing != null && !canAccess(existing.workspaceId()))
+            if (existing != null && !canAccess(existing.workspaceId(), existing.ownerUserId(), existing.visibility()))
                 throw new IllegalArgumentException("conversation ID is unavailable");
             if (existing != null && existing.workspaceId() != null) workspaceId = existing.workspaceId();
         }
@@ -125,10 +130,35 @@ public final class ContextManager {
 
     /** Create a conversation in the requested accessible workspace, independent of UI selection. */
     public String createInWorkspace(String workspaceId, String title) throws Exception {
+        return createInWorkspace(workspaceId, title, null);
+    }
+
+    public String createInWorkspace(String workspaceId, String title, String visibility) throws Exception {
         if (workspaces == null || workspaceId == null || workspaceId.isBlank())
             throw new IllegalArgumentException("workspace ID is required");
         String authorized = workspaces.requireAccessible(workspaceId).id();
-        return store.open(null, title, authorized);
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+        String ownerUserId = (principal != null && !"anonymous".equals(principal.userId()))
+                ? principal.userId() : null;
+        String resolvedVisibility = (visibility == null || visibility.isBlank())
+                ? (ownerUserId != null ? ConversationInfo.VISIBILITY_PRIVATE : ConversationInfo.VISIBILITY_WORKSPACE)
+                : ConversationInfo.normalizeVisibility(visibility);
+        return store.open(null, title, authorized, ownerUserId, resolvedVisibility);
+    }
+
+    public ConversationInfo updateVisibility(String conversationId, String visibility) throws Exception {
+        var identity = requireSourceWorkspace(conversationId);
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+        boolean isOwner = identity.ownerUserId() == null
+                || (principal != null && identity.ownerUserId().equals(principal.userId()));
+        boolean isAdmin = principal != null && principal.isAdmin();
+        if (!isOwner && !isAdmin) {
+            throw new SecurityException("only conversation owner or admin can change visibility");
+        }
+        String normalized = ConversationInfo.normalizeVisibility(visibility);
+        store.updateVisibility(conversationId, normalized);
+        return store.list(Integer.MAX_VALUE).stream().filter(info -> info.id().equals(conversationId)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("unknown conversation: " + conversationId));
     }
 
     public String workspaceId(String conversationId) throws Exception {
@@ -140,7 +170,7 @@ public final class ContextManager {
         int maximum = validLimit(limit);
         if (maximum == 0) return visible;
         for (ConversationInfo info : store.list(Integer.MAX_VALUE)) {
-            if (canAccess(info.workspaceId())) {
+            if (canAccess(info.workspaceId(), info.ownerUserId(), info.visibility())) {
                 visible.add(info);
                 if (visible.size() >= maximum) break;
             }
@@ -207,9 +237,12 @@ public final class ContextManager {
             @Override public void reset() { found[0] = false; }
             @Override public void accept(int index, ReplayMessage item) {
                 if (found[0]) return;
+                if (eventId.equals(item.eventId()) && item.message().role() == ChatMessage.Role.USER) {
+                    found[0] = true;
+                    return;
+                }
                 if (!item.message().attachments().isEmpty())
                     throw new UnsupportedRetryAttachmentException();
-                if (eventId.equals(item.eventId()) && item.message().role() == ChatMessage.Role.USER) found[0] = true;
             }
         }) || !found[0]) throw new IllegalArgumentException("unknown user message");
         verifySourceWorkspace(conversationId, identity);
@@ -329,7 +362,7 @@ public final class ContextManager {
         for (var version : store.retryVersions(conversationId, eventId)) {
             var target = store.sourceIdentity(version.conversationId());
             if (target != null && java.util.Objects.equals(identity.workspaceId(), target.workspaceId())
-                    && canAccess(target.workspaceId())) result.add(version);
+                    && canAccess(target.workspaceId(), target.ownerUserId(), target.visibility())) result.add(version);
         }
         verifySourceWorkspace(conversationId, identity);
         return List.copyOf(result);
@@ -358,7 +391,7 @@ public final class ContextManager {
         if (max == 0) return List.of();
         java.util.Set<String> accessible = new java.util.HashSet<String>();
         for (ConversationInfo info : store.list(Integer.MAX_VALUE)) {
-            if (canAccess(info.workspaceId())) accessible.add(info.id());
+            if (canAccess(info.workspaceId(), info.ownerUserId(), info.visibility())) accessible.add(info.id());
         }
         List<ConversationSearchResult> result = new ArrayList<ConversationSearchResult>();
         for (ConversationSearchResult item : store.search(normalizedQuery, Integer.MAX_VALUE)) {
@@ -379,14 +412,15 @@ public final class ContextManager {
             throw new IllegalArgumentException("unknown conversation: " + conversationId);
         var identity = store.sourceIdentity(conversationId);
         if (identity == null || identity.generation() == null || identity.generation().isBlank()
-                || !canAccess(identity.workspaceId()))
+                || !canAccess(identity.workspaceId(), identity.ownerUserId(), identity.visibility()))
             throw new IllegalArgumentException("unknown conversation: " + conversationId);
         return identity;
     }
 
     private void verifySourceWorkspace(String conversationId, ConversationStore.SourceIdentity expected) throws Exception {
         var current = store.sourceIdentity(conversationId);
-        if (!expected.equals(current) || current == null || !canAccess(current.workspaceId()))
+        if (!expected.equals(current) || current == null
+                || !canAccess(current.workspaceId(), current.ownerUserId(), current.visibility()))
             throw new IllegalStateException("conversation changed during source scan; retry");
     }
 
@@ -394,9 +428,26 @@ public final class ContextManager {
         if (workspaces == null) return true;
         if (workspaceId == null || workspaceId.isBlank()) {
             var principal = io.github.git13166956007.aster.security.SecurityContext.get();
-            return principal != null && principal.hasRole("admin");
+            return principal != null && principal.isAdmin();
         }
         return workspaces.membership(workspaceId) != null;
+    }
+
+    private boolean canAccess(String workspaceId, String ownerUserId, String visibility) {
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+        if (principal != null && principal.isAdmin()) return true;
+        String vis = visibility == null || visibility.isBlank()
+                ? ConversationInfo.VISIBILITY_WORKSPACE : visibility.toUpperCase(java.util.Locale.ROOT);
+        if (ConversationInfo.VISIBILITY_TENANT.equals(vis)) {
+            return true;
+        }
+        if (ConversationInfo.VISIBILITY_PRIVATE.equals(vis)) {
+            boolean ownerMatches = ownerUserId == null || ownerUserId.isBlank()
+                    || (principal != null && ownerUserId.equals(principal.userId()));
+            if (!ownerMatches) return false;
+            return canAccess(workspaceId);
+        }
+        return canAccess(workspaceId);
     }
 
     public void assertAccessible(String conversationId) throws Exception {
@@ -828,6 +879,15 @@ public final class ContextManager {
             throw new IllegalArgumentException("conversationId must not be blank");
         }
         if (model == null) throw new IllegalArgumentException("model must not be null");
+        io.github.git13166956007.aster.hook.HookEngine hooks = this.hookEngine;
+        if (hooks != null) {
+            var payload = new tools.jackson.databind.ObjectMapper().createObjectNode();
+            payload.put("conversationId", conversationId);
+            payload.put("manual", manual);
+            if (hooks.evaluate(io.github.git13166956007.aster.hook.HookEvent.PRE_COMPACT, "context_compact", payload).blocked()) {
+                return false;
+            }
+        }
         var log = store.eventLog();
         if (log == null) throw new UnsupportedOperationException("compaction requires a paged event log");
         long end = log.lastSequence(conversationId);

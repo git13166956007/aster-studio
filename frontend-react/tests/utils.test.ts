@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { formatElapsed } from "../src/utils/run-timing.ts";
 import { parseToolEvent, pendingToolIndex } from "../src/utils/tool-events.ts";
 import { groupWorkspaceConversations } from "../src/utils/workspace-conversations.ts";
-import { completeToolStep, projectRunEvents } from "../src/components/chat/chat-types.ts";
+import { completeToolStep, pendingAskUser, projectRunEvents } from "../src/components/chat/chat-types.ts";
+import { loadQueue, saveQueue } from "../src/utils/message-queue.ts";
 import {
   AUTH_REQUIRED_EVENT,
   AUTH_UPDATED_EVENT,
@@ -177,5 +178,55 @@ describe("chat helpers", () => {
     assert.equal(msg.steps?.[0].kind, "reasoning");
     assert.equal(msg.steps?.[1].kind, "tool");
     assert.equal(msg.steps?.[1].result, "12:00");
+  });
+
+  it("extracts pending ask_user prompt from tool results", () => {
+    const prompt = pendingAskUser([
+      {
+        id: "a1",
+        kind: "tool",
+        label: "ask_user",
+        result: JSON.stringify({
+          type: "ask_user",
+          question: "选择部署方式？",
+          options: ["Docker", "本地进程"],
+          multiSelect: false,
+          recommended: "Docker",
+        }),
+      },
+    ]);
+    assert.deepEqual(prompt, {
+      question: "选择部署方式？",
+      options: ["Docker", "本地进程"],
+      multiSelect: false,
+      recommended: "Docker",
+    });
+    assert.equal(pendingAskUser([]), null);
+  });
+});
+
+describe("message queue persistence", () => {
+  let storage: Map<string, string>;
+
+  beforeEach(() => {
+    storage = new Map<string, string>();
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => { storage.set(key, value); },
+        removeItem: (key: string) => { storage.delete(key); },
+      },
+    };
+  });
+
+  it("persists and clears queued messages per conversation", () => {
+    assert.deepEqual(loadQueue("conv-1"), []);
+    saveQueue("conv-1", ["first", "second"]);
+    saveQueue("conv-2", ["other"]);
+    assert.deepEqual(loadQueue("conv-1"), ["first", "second"]);
+    assert.deepEqual(loadQueue("conv-2"), ["other"]);
+    saveQueue("conv-1", []);
+    assert.deepEqual(loadQueue("conv-1"), []);
+    assert.deepEqual(loadQueue("conv-2"), ["other"]);
   });
 });

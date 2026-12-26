@@ -127,11 +127,20 @@ npm run build
 
 Frontend build output is in `frontend-react/dist/`.
 
-## Security and recovery
+## Security and Multi-Tenant Isolation
 
-Defaults are intended for local development; complete multi-user isolation is not yet provided. Before exposing the application publicly or through Cloudflare Tunnel, configure authentication and authorization and review conversation data and tool permissions. Shell and workspace commands run in a Docker sandbox by default and can access or modify only mounted workspace files; the sandbox cannot read host processes or diagnose a host JVM by default.
+Aster Studio includes core security and governance features for multi-tenant, multi-user deployments:
 
-Streaming content is normally persisted about once per second. A disconnected client can attempt to reconnect; after a process crash, only the last successfully saved content can be recovered. The current recovery flow supports one application instance. See the [runtime reference](docs/runtime-reference.en.md) for details.
+- **User-level isolation and visibility:** conversations track `owner_user_id` and visibility (`PRIVATE`, `WORKSPACE`, or `TENANT`) with ownership and workspace membership checks across list, search, attachment, and run endpoints. Update visibility via `PATCH /api/v1/conversations/{id}/visibility`.
+- **Multi-level RBAC:** supports `super_admin`, `admin`, `tenant_admin`, `workspace_admin`, `auditor`, and `user` roles. Auditors get read-only access to audit logs, exports, and quota breakdowns. Tenant and workspace admins can approve pending member tool calls with both requester and approver recorded in the audit trail.
+- **Runtime and sandbox isolation:** MCP connections, tools, subscriptions, and reconnect timers are isolated per tenant. Set `ASTER_REQUIRE_DOCKER_SANDBOX=true` to fail fast if Docker sandbox mode is not active.
+- **Three-tier quota governance:** track and cap daily tokens and estimated USD cost across `Tenant → Workspace → User` (`GET /api/v1/quotas/breakdown`).
+- **DLP and audit compliance:** configurable per-tenant `OFF` / `REDACT` / `BLOCK` policies scan prompts and tool outputs for secrets, PII, and custom regexes. Audit logs support server-side CSV/JSON export (`GET /api/v1/audit/export`) and optional async SIEM webhook forwarding (`ASTER_AUDIT_SIEM_WEBHOOK_URL`).
+- **Stateless multi-replica primitives:** per-session tool approvals persist to MariaDB (`aster_session_approval`) when persistence is enabled, and attachment storage supports local disk or S3/MinIO-compatible object storage (`ASTER_STORAGE_TYPE=s3`).
+
+Local defaults run with authentication disabled (`ASTER_ENFORCE_AUTHENTICATION=false`) for single-user development. Before exposing the service publicly or to multiple teams, enable authentication (API keys or OIDC), set `ASTER_REQUIRE_DOCKER_SANDBOX=true`, and configure TLS and object storage.
+
+Streaming content is normally persisted about once per second; a disconnected client can attempt to reconnect, and after a process crash only the last successfully saved content can be recovered. See the [runtime reference](docs/runtime-reference.en.md) for details.
 
 ## Documentation
 

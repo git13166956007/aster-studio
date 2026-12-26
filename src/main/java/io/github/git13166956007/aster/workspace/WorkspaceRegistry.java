@@ -153,7 +153,7 @@ public final class WorkspaceRegistry {
         }
         if (profile.ownerUserId() == null || profile.ownerUserId().isBlank()) {
             Principal principal = SecurityContext.get();
-            return principal == null || principal.hasRole("admin")
+            return principal == null || principal.isAdmin()
                     ? new WorkspaceMember(id, user, "legacy") : null;
         }
         if (user.equals(profile.ownerUserId())) return new WorkspaceMember(id, user, "owner");
@@ -291,7 +291,7 @@ public final class WorkspaceRegistry {
         String user = currentUserId();
         if (profile.ownerUserId() == null || profile.ownerUserId().isBlank()) {
             Principal principal = SecurityContext.get();
-            return principal == null || principal.hasRole("admin");
+            return principal == null || principal.isAdmin();
         }
         if (user.equals(profile.ownerUserId())) return true;
         try {
@@ -378,7 +378,7 @@ public final class WorkspaceRegistry {
         String networkName = current.networkName();
         if (patch.has("networkName")) {
             Principal principal = SecurityContext.get();
-            if (principal == null || !principal.hasRole("admin")) {
+            if (principal == null || !principal.isAdmin()) {
                 throw new IllegalArgumentException("only administrators may change workspace network policy");
             }
             networkName = blankToNull(patch.path("networkName").asText(null));
@@ -493,7 +493,7 @@ public final class WorkspaceRegistry {
             throw new IllegalStateException("failed to read workspace membership", exception);
         }
         Principal principal = SecurityContext.get();
-        if (principal != null && principal.hasRole("admin")) return;
+        if (principal != null && principal.isAdmin()) return;
         throw new IllegalArgumentException("workspace management access denied: " + profile.id());
     }
 

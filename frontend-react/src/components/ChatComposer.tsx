@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   AtSign,
   ArrowUp,
@@ -10,11 +10,13 @@ import {
   Library,
   LoaderCircle,
   Paperclip,
+  Pencil,
   Plus,
   ShieldCheck,
   Slash,
   Wrench,
   X,
+  Zap,
 } from "lucide-react";
 import {
   PromptInput,
@@ -91,13 +93,22 @@ type Props = {
   uploading: boolean;
   onUpload: (files: File[]) => void;
   onRemoveAttachment: (fileId: string) => void;
+  workspaceFiles?: string[];
+  onSearchFiles?: (query: string) => void;
+  onSteer?: (message: string) => void;
+  onNewChat?: () => void;
+  onQueue?: (message: string) => void;
+  queuedMessages?: string[];
+  onRemoveQueued?: (index: number) => void;
+  onEditQueued?: (index: number) => void;
+  onSteerQueued?: (index: number) => void;
 };
 
 type MentionOption = {
   key: string;
   label: string;
   detail: string;
-  kind: "model" | "agent" | "tool" | "skill";
+  kind: "model" | "agent" | "tool" | "skill" | "file";
   value: string;
   icon: typeof Cpu;
 };
@@ -129,8 +140,8 @@ function ModeSelector({ value, onChange, disabled }: { value: AgentMode; onChang
   const selected = agentModes.find((mode) => mode.value === value) || agentModes[0];
   return <DropdownMenu>
     <DropdownMenuTrigger asChild><button type="button" disabled={disabled} aria-label={`工作模式：${selected.label}`}
-      className="flex h-9 shrink-0 items-center gap-1.5 rounded-full border bg-background px-3 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">
-      {selected.label}<ChevronDown className="size-3.5" />
+      className="flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">
+      {selected.label}<ChevronDown className="size-3 opacity-70" />
     </button></DropdownMenuTrigger>
     <DropdownMenuContent side="top" align="start" className="w-64 rounded-xl p-1.5">
       <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">工作模式</DropdownMenuLabel>
@@ -148,9 +159,9 @@ function ReasoningSelector({ value, onChange }: { value: string; onChange: (valu
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" aria-label={`推理强度：${selected.label}`}
-          className="flex h-9 shrink-0 items-center gap-1.5 rounded-full border bg-background px-3 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-          <span>推理 {selected.label}</span>
-          <ChevronDown className="size-3.5 shrink-0" />
+          className="flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+          <span>{selected.value === "default" ? "推理" : `推理 · ${selected.label}`}</span>
+          <ChevronDown className="size-3 shrink-0 opacity-70" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56 p-1.5">
@@ -170,7 +181,10 @@ function ReasoningSelector({ value, onChange }: { value: string; onChange: (valu
 
 const slashCommands = [
   ["compact", "压缩当前会话上下文", ""],
-  ["plan", "制定执行计划", "请先分析当前任务，并制定一份可执行计划：\n\n"],
+  ["ask", "切换到 Ask 对话模式", ""],
+  ["plan", "制定执行计划（Plan 模式）", "请先分析当前任务，并制定一份可执行计划：\n\n"],
+  ["build", "切换到 Build 执行模式", ""],
+  ["new", "开始新会话", ""],
   ["review", "检查当前改动", "请检查当前工作区的改动，指出问题并给出修复建议。\n\n"],
   ["explain", "解释当前项目", "请解释当前项目的结构、入口和主要数据流。\n\n"],
 ] as const;
@@ -213,12 +227,29 @@ export function ChatComposer({
   uploading,
   onUpload,
   onRemoveAttachment,
+  workspaceFiles = [],
+  onSearchFiles,
+  onSteer,
+  onNewChat,
+  onQueue,
+  queuedMessages = [],
+  onRemoveQueued,
+  onEditQueued,
+  onSteerQueued,
 }: Props) {
   const fallbackTextareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = inputRef || fallbackTextareaRef;
   const fileRef = useRef<HTMLInputElement>(null);
   const slashDraft = useRef<string | null>(null);
   const [mention, setMention] = useState<{ query: string; start: number; end: number } | null>(null);
+  const mentionQuery = mention?.query ?? null;
+  useEffect(() => {
+    if (mentionQuery === null || !onSearchFiles) return;
+    const timer = window.setTimeout(() => {
+      onSearchFiles(mentionQuery);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [mentionQuery, onSearchFiles]);
   const busy = status === "submitted" || status === "streaming";
   const selectedModel = models.find((item) => item.id === modelId);
   const visionUnavailable = attachments.some((file) => file.contentType?.startsWith("image/"))
@@ -263,8 +294,16 @@ export function ChatComposer({
         value: item.id,
         icon: Library,
       })),
-    ].filter((item) => `${item.label} ${item.value} ${item.detail}`.toLowerCase().includes(query)).slice(0, 12);
-  }, [agents, mention, models, skills, tools]);
+      ...workspaceFiles.map((filePath) => ({
+        key: `file-${filePath}`,
+        label: filePath,
+        detail: "工作区文件",
+        kind: "file" as const,
+        value: filePath,
+        icon: FileText,
+      })),
+    ].filter((item) => `${item.label} ${item.value} ${item.detail}`.toLowerCase().includes(query)).slice(0, 14);
+  }, [agents, mention, models, skills, tools, workspaceFiles]);
 
   function updateMention(nextValue: string, cursor: number) {
     const match = /(?:^|\s)@([^\s@]*)$/.exec(nextValue.slice(0, cursor));
@@ -301,6 +340,26 @@ export function ChatComposer({
       onCompact();
       return;
     }
+    if (key === "new") {
+      onChange("");
+      slashDraft.current = null;
+      onNewChat?.();
+      return;
+    }
+    if (key === "ask") {
+      onModeChange("chat");
+      onChange(slashDraft.current || "");
+      slashDraft.current = null;
+      requestAnimationFrame(() => textareaRef.current?.focus());
+      return;
+    }
+    if (key === "build") {
+      onModeChange("execution");
+      onChange(slashDraft.current || "");
+      slashDraft.current = null;
+      requestAnimationFrame(() => textareaRef.current?.focus());
+      return;
+    }
     if (busy && key === "plan") return;
     if (key === "plan") onModeChange("planning");
     onChange(`${insert}${slashDraft.current || ""}`);
@@ -309,7 +368,14 @@ export function ChatComposer({
   }
 
   function submit() {
-    if (busy || uploading || visionUnavailable || (!value.trim() && !attachments.length)) return;
+    if (busy) {
+      if (value.trim()) {
+        if (onQueue) onQueue(value.trim());
+        else if (onSteer) onSteer(value.trim());
+      }
+      return;
+    }
+    if (uploading || visionUnavailable || (!value.trim() && !attachments.length)) return;
     onSubmit();
   }
 
@@ -338,7 +404,7 @@ export function ChatComposer({
   }
 
   return (
-    <div className="relative mx-auto w-full max-w-[820px] px-4 pb-4">
+    <div className="relative mx-auto w-full max-w-[760px] px-4 pb-4 pt-1">
       {slashQuery != null ? (
         <PromptInputCommand className="absolute bottom-[calc(100%-4px)] left-4 right-4 z-20 max-h-80 border shadow-lg">
           <PromptInputCommandList>
@@ -409,9 +475,71 @@ export function ChatComposer({
         </PromptInputCommand>
       ) : null}
 
+      {queuedMessages.length > 0 ? (
+        <div className="mb-2 overflow-hidden rounded-xl border border-border/70 bg-muted/35 shadow-[0_1px_6px_-2px_rgba(15,23,42,0.06)] backdrop-blur-xs">
+          <div className="flex items-center justify-between border-b border-border/50 px-3 py-1.5 text-[11px] text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <span className={`size-1.5 rounded-full bg-emerald-500 ${busy ? "animate-pulse" : ""}`} />
+              排队中 · {queuedMessages.length}
+            </span>
+            <span>{busy ? "当前回复完成后自动发送" : "即将自动发送"}</span>
+          </div>
+          <div className="divide-y divide-border/40">
+            {queuedMessages.map((queued, idx) => (
+              <div
+                key={`${idx}-${queued.slice(0, 16)}`}
+                className="group flex items-center gap-2 px-3 py-2 text-xs transition-colors hover:bg-background/70"
+              >
+                <span className="w-4 shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground/70">
+                  {idx + 1}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-foreground/90" title={queued}>
+                  {queued}
+                </span>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {busy && onSteerQueued ? (
+                    <button
+                      type="button"
+                      title="立即插话（Steer）"
+                      aria-label="立即插话"
+                      onClick={() => onSteerQueued(idx)}
+                      className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+                    >
+                      <Zap className="size-3" />插话
+                    </button>
+                  ) : null}
+                  {onEditQueued ? (
+                    <button
+                      type="button"
+                      title="编辑"
+                      aria-label="编辑排队消息"
+                      onClick={() => onEditQueued(idx)}
+                      className="grid size-6 place-items-center rounded-md text-muted-foreground/70 transition-colors hover:bg-foreground/10 hover:text-foreground"
+                    >
+                      <Pencil className="size-3.5" />
+                    </button>
+                  ) : null}
+                  {onRemoveQueued ? (
+                    <button
+                      type="button"
+                      title="移出队列"
+                      aria-label="移出队列"
+                      onClick={() => onRemoveQueued(idx)}
+                      className="grid size-6 place-items-center rounded-md text-muted-foreground/70 transition-colors hover:bg-red-500/10 hover:text-red-600"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       <PromptInput
         onDroppedFiles={(files) => { if (!uploading && !busy) onUpload(files); }}
-        className="[&_[data-slot=input-group]]:rounded-[1.5rem] [&_[data-slot=input-group]]:border-transparent [&_[data-slot=input-group]]:bg-[#f0f0f0] [&_[data-slot=input-group]]:shadow-none [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus-visible]:border-border [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus-visible]:ring-2 [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus-visible]:ring-ring/20"
+        className="[&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border [&_[data-slot=input-group]]:border-border/80 [&_[data-slot=input-group]]:bg-background [&_[data-slot=input-group]]:shadow-[0_2px_12px_-4px_rgba(15,23,42,0.08)] [&_[data-slot=input-group]]:transition-shadow [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus-visible]:border-foreground/25 [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus-visible]:shadow-[0_4px_20px_-6px_rgba(15,23,42,0.12)] [&_[data-slot=input-group]]:has-[[data-slot=input-group-control]:focus-visible]:ring-0"
         onSubmit={() => {
           if (mention && mentionOptions[0]) {
             chooseMention(mentionOptions[0]);
@@ -439,9 +567,9 @@ export function ChatComposer({
           <PromptInputTextarea
             ref={textareaRef}
             value={value}
-            rows={2}
-            className="min-h-20 px-5 pt-4 pb-2 text-sm placeholder:text-muted-foreground"
-            placeholder="描述你想完成的任务…"
+            rows={1}
+            className="min-h-[44px] max-h-48 px-4 pt-3 pb-1.5 text-sm leading-6 placeholder:text-muted-foreground/80"
+            placeholder={busy ? "输入下一条消息，按 Enter 加入队列…" : "描述你想完成的任务…"}
             onChange={(event) => {
               if (!event.target.value.startsWith("/")) slashDraft.current = null;
               onChange(event.target.value);
@@ -455,7 +583,7 @@ export function ChatComposer({
             }}
           />
         </PromptInputBody>
-        <PromptInputFooter className="flex-wrap gap-2 px-3 pb-3 pt-1">
+        <PromptInputFooter className="flex-nowrap items-center gap-1 px-2.5 pb-2 pt-1">
           <input
             ref={fileRef}
             className="hidden"
@@ -471,9 +599,9 @@ export function ChatComposer({
             <PromptInputActionMenuTrigger
               aria-label={permissionMode === "FULL_ACCESS" ? "添加内容与设置，当前权限为完全访问" : "添加内容与设置"}
               title={permissionMode === "FULL_ACCESS" ? "添加内容与设置（完全访问）" : "添加内容与设置"}
-              className="relative size-9 shrink-0 rounded-full border border-border bg-background p-0 text-muted-foreground hover:bg-background hover:text-foreground">
+              className="relative size-7 shrink-0 rounded-lg border-transparent bg-transparent p-0 text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground">
               {uploading ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
-              {permissionMode === "FULL_ACCESS" ? <span aria-hidden="true" className="absolute right-0 top-0 size-2.5 rounded-full bg-amber-500 ring-2 ring-background" /> : null}
+              {permissionMode === "FULL_ACCESS" ? <span aria-hidden="true" className="absolute right-0.5 top-0.5 size-2 rounded-full bg-amber-500 ring-2 ring-background" /> : null}
             </PromptInputActionMenuTrigger>
             <PromptInputActionMenuContent side="top" align="start" className="w-60 rounded-xl p-1.5">
               <PromptInputActionMenuItem disabled={uploading || busy} onSelect={() => fileRef.current?.click()}>
@@ -520,18 +648,30 @@ export function ChatComposer({
 
           <ModeSelector value={mode} onChange={onModeChange} disabled={busy} />
 
-          {permissionMode === "FULL_ACCESS" ? <span className="hidden text-xs text-amber-700 sm:inline">完全访问</span> : null}
+          <ModelSelector models={models} modelId={modelId} onModelChange={onModelChange} />
 
-          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+          {permissionMode === "FULL_ACCESS" ? <span className="hidden rounded bg-amber-100/80 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 sm:inline">完全访问</span> : null}
+
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <ReasoningSelector value={reasoningEffort} onChange={onReasoningEffortChange} />
             <ContextUsage context={context} hasConversation={hasConversation} loading={contextLoading}
               error={contextError} busy={busy} canCompact={canCompact} onRefresh={onRefreshContext} onCompact={onCompact} />
-            <ModelSelector models={models} modelId={modelId} onModelChange={onModelChange} />
-            <ReasoningSelector value={reasoningEffort} onChange={onReasoningEffortChange} />
+            {busy && onQueue && value.trim() ? (
+              <button
+                type="button"
+                aria-label="加入队列"
+                title="加入队列（Enter）"
+                onClick={() => onQueue(value.trim())}
+                className="ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-background transition-opacity hover:bg-foreground/90"
+              >
+                <ArrowUp className="size-4" />
+              </button>
+            ) : null}
             <PromptInputSubmit
               status={status}
               aria-label={busy ? "停止生成" : "发送消息"}
               title={busy ? "停止生成" : "发送消息"}
-              className="size-9 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:bg-[#808080] disabled:text-white disabled:opacity-100"
+              className="ml-1 size-8 shrink-0 rounded-full bg-foreground text-background transition-colors hover:bg-foreground/90 disabled:bg-muted-foreground/30 disabled:text-background disabled:opacity-100"
               disabled={!busy && (uploading || visionUnavailable || (!value.trim() && !attachments.length))}
               onStop={onStop}
             >

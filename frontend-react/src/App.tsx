@@ -31,6 +31,7 @@ import { api, type ConversationSummary, type RunSummary, type WorkspaceSummary }
 import { AUTH_REQUIRED_EVENT, getAuthToken, setAuthToken } from "@/utils/auth";
 import { groupWorkspaceConversations } from "@/utils/workspace-conversations";
 import { ConfirmDialog, PromptDialog } from "@/components/ConfirmDialog";
+import { CommandPalette } from "@/components/CommandPalette";
 import ChatView from "@/views/ChatView";
 const PlansView = lazy(() => import("@/views/PlansView"));
 const AgentsView = lazy(() => import("@/views/AgentsView"));
@@ -462,6 +463,7 @@ export default function App() {
         }}
       />
 
+      <CommandPalette />
       <main className="relative min-w-0 flex-1 overflow-hidden">
         <Suspense fallback={<div className="p-6 text-sm text-slate-500">加载中…</div>}><Routes>
           <Route path="/" element={<ChatView />} />

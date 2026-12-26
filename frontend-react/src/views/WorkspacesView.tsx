@@ -3,7 +3,7 @@ import { PageEmpty } from "@/components/PageEmpty";
 import { PageHeader } from "@/components/PageHeader";
 import { ResourceGrid } from "@/components/ResourceGrid";
 import { StatusBadge } from "@/components/StatusBadge";
-import { api, type WorktreeInfo, type WorkspaceSummary } from "@/utils/api";
+import { api, type WorkspaceRuleEntry, type WorktreeInfo, type WorkspaceSummary } from "@/utils/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -19,8 +19,18 @@ export default function WorkspacesView() {
   const [networkName, setNetworkName] = useState("");
   const [networkWorkspace, setNetworkWorkspace] = useState("");
   const [worktreesByWs, setWorktreesByWs] = useState<Record<string, WorktreeInfo[]>>({});
+  const [rulesByWs, setRulesByWs] = useState<Record<string, WorkspaceRuleEntry[]>>({});
   const [newTaskName, setNewTaskName] = useState("");
   const [worktreeDiffText, setWorktreeDiffText] = useState("");
+
+  async function loadRules(id: string) {
+    try {
+      const list = await api.workspaceRules(id);
+      setRulesByWs((cur) => ({ ...cur, [id]: list }));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "无法读取项目规则文件");
+    }
+  }
 
   async function loadWorktrees(id: string) {
     try {
@@ -133,7 +143,29 @@ export default function WorkspacesView() {
                 </Button>
                 <Button size="sm" variant="outline" onClick={() => void loadMembers(item.id)}>成员</Button>
                 <Button size="sm" variant="outline" onClick={() => void loadWorktrees(item.id)}>Worktree</Button>
+                <Button size="sm" variant="outline" onClick={() => void loadRules(item.id)}>规则</Button>
               </div>
+              {rulesByWs[item.id] ? (
+                <div className="mt-3 space-y-2 border-t pt-3">
+                  <div className="text-xs font-medium">自动加载规则（ASTER.md / AGENTS.md / .aster/rules/*.md）</div>
+                  {rulesByWs[item.id].length === 0 ? (
+                    <p className="text-xs text-muted-foreground">未发现规则文件。在工作区根目录添加 AGENTS.md 或 .aster/rules/*.md 后将自动注入系统提示词。</p>
+                  ) : rulesByWs[item.id].map((rule) => (
+                    <details key={rule.path} className="rounded border bg-background">
+                      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-2.5 py-1.5 text-xs hover:bg-muted/40">
+                        <code className="font-mono font-medium">{rule.path}</code>
+                        {rule.scope ? (
+                          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">scope: {rule.scope}</span>
+                        ) : (
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">全局</span>
+                        )}
+                        <span className="ml-auto text-[10px] text-muted-foreground">{rule.sizeBytes} B{rule.truncated ? "（已截断）" : ""}</span>
+                      </summary>
+                      <pre className="max-h-40 overflow-auto border-t bg-muted/30 p-2 font-mono text-[11px] whitespace-pre-wrap">{rule.content}</pre>
+                    </details>
+                  ))}
+                </div>
+              ) : null}
               {worktreesByWs[item.id] ? (
                 <div className="mt-3 space-y-2 border-t pt-3">
                   <div className="flex gap-2">

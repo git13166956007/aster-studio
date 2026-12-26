@@ -48,16 +48,26 @@ public final class MariaDbConversationStore implements ConversationStore {
 
     @Override
     public String open(String conversationId, String title, String workspaceId) throws Exception {
+        return open(conversationId, title, workspaceId, null, ConversationInfo.VISIBILITY_WORKSPACE);
+    }
+
+    @Override
+    public String open(String conversationId, String title, String workspaceId,
+                       String ownerUserId, String visibility) throws Exception {
         String id = conversationId == null || conversationId.trim().isEmpty()
                 ? UUID.randomUUID().toString() : conversationId.trim();
+        String normalizedVisibility = ConversationInfo.normalizeVisibility(visibility);
+        String resolvedOwner = resolveOwner(ownerUserId);
         try (Connection connection = connection()) {
             connection.setAutoCommit(false);
             try (PreparedStatement statement = connection.prepareStatement(
-                    "INSERT IGNORE INTO aster_conversation (id, title, tenant_id, workspace_id) VALUES (?, ?, ?, ?)")) {
+                    "INSERT IGNORE INTO aster_conversation (id, title, tenant_id, workspace_id, owner_user_id, visibility) VALUES (?, ?, ?, ?, ?, ?)")) {
                 statement.setString(1, id);
                 statement.setString(2, shorten(title));
                 statement.setString(3, TenantContext.get());
                 statement.setString(4, workspaceId);
+                statement.setString(5, resolvedOwner);
+                statement.setString(6, normalizedVisibility);
                 int inserted = statement.executeUpdate();
                 if (inserted > 0) eventLog.append(connection, id, SessionEventTypes.CREATED,
                         objectMapper.createObjectNode().put("title", shorten(title)));
@@ -77,6 +87,28 @@ public final class MariaDbConversationStore implements ConversationStore {
         }
         if (isRetiredId(id)) throw new IllegalArgumentException("conversation ID is unavailable");
         return id;
+    }
+
+    @Override
+    public void updateVisibility(String conversationId, String visibility) throws Exception {
+        String normalized = ConversationInfo.normalizeVisibility(visibility);
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE aster_conversation SET visibility=? WHERE id=? AND tenant_id=? AND retired=0")) {
+            statement.setString(1, normalized);
+            statement.setString(2, conversationId);
+            statement.setString(3, TenantContext.get());
+            if (statement.executeUpdate() == 0) {
+                throw new IllegalArgumentException("unknown conversation: " + conversationId);
+            }
+        }
+    }
+
+    private static String resolveOwner(String ownerUserId) {
+        if (ownerUserId != null && !ownerUserId.isBlank()) return ownerUserId.trim();
+        var principal = io.github.git13166956007.aster.security.SecurityContext.get();
+        if (principal != null && !"anonymous".equals(principal.userId())) return principal.userId();
+        return null;
     }
 
     private boolean isRetiredId(String conversationId) throws SQLException {
@@ -130,25 +162,77 @@ public final class MariaDbConversationStore implements ConversationStore {
     @Override
     public List<ConversationInfo> list(int limit) throws SQLException {
         if (limit <= 0) return List.of();
+        String tenant = TenantContext.get();
+        java.util.Map<String, String[]> conversations = new java.util.HashMap<>();
         List<ConversationInfo> result = new ArrayList<>();
-        try (Connection connection = connection();
-            PreparedStatement statement = connection.prepareStatement(
-                     "SELECT id, workspace_id FROM aster_conversation WHERE tenant_id=? AND retired=0")) {
-            statement.setString(1, TenantContext.get());
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    String id = rows.getString("id");
-                    String workspaceId = rows.getString("workspace_id");
-                    SessionEventProjection.Snapshot snapshot = projection(id);
-                    if (snapshot.updatedAt() != null && !snapshot.deleted()) {
-                        result.add(new ConversationInfo(id, snapshot.title(), snapshot.messages().size(),
-                                snapshot.createdAt(), snapshot.updatedAt(), workspaceId));
+        try (Connection connection = connection()) {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT id, title, workspace_id, owner_user_id, visibility FROM aster_conversation WHERE tenant_id=? AND retired=0")) {
+                statement.setString(1, tenant);
+                try (ResultSet rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        conversations.put(rows.getString("id"), new String[] {
+                                rows.getString("title"),
+                                rows.getString("workspace_id"),
+                                rows.getString("owner_user_id"),
+                                rows.getString("visibility")
+                        });
+                    }
+                }
+            }
+            if (conversations.isEmpty()) return List.of();
+            String sql = "SELECT e.session_id, "
+                    + "MIN(e.occurred_at) AS created_at, "
+                    + "MAX(e.occurred_at) AS updated_at, "
+                    + "SUM(CASE WHEN e.sequence_no >= COALESCE(lc.seq, 0) "
+                    + "AND e.event_type IN (?, ?, ?) THEN 1 ELSE 0 END) AS message_count "
+                    + "FROM aster_session_event e "
+                    + "LEFT JOIN ("
+                    + "SELECT session_id, "
+                    + "MAX(CASE WHEN event_type = ? THEN sequence_no END) AS seq, "
+                    + "MAX(CASE WHEN event_type = ? THEN sequence_no END) AS del_seq "
+                    + "FROM aster_session_event "
+                    + "WHERE tenant_id = ? AND event_type IN (?, ?) "
+                    + "GROUP BY session_id"
+                    + ") lc ON lc.session_id = e.session_id "
+                    + "WHERE e.tenant_id = ? "
+                    + "AND (lc.del_seq IS NULL OR (lc.seq IS NOT NULL AND lc.seq > lc.del_seq)) "
+                    + "GROUP BY e.session_id "
+                    + "ORDER BY updated_at DESC, e.session_id ASC";
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setString(1, SessionEventTypes.USER_MESSAGE);
+                statement.setString(2, SessionEventTypes.ASSISTANT_MESSAGE);
+                statement.setString(3, SessionEventTypes.TOOL_MESSAGE);
+                statement.setString(4, SessionEventTypes.CREATED);
+                statement.setString(5, SessionEventTypes.DELETED);
+                statement.setString(6, tenant);
+                statement.setString(7, SessionEventTypes.CREATED);
+                statement.setString(8, SessionEventTypes.DELETED);
+                statement.setString(9, tenant);
+                try (ResultSet rows = statement.executeQuery()) {
+                    while (rows.next() && result.size() < limit) {
+                        String id = rows.getString("session_id");
+                        String[] meta = conversations.get(id);
+                        if (meta == null) continue;
+                        Timestamp created = rows.getTimestamp("created_at");
+                        Timestamp updated = rows.getTimestamp("updated_at");
+                        if (updated == null) continue;
+                        String title = meta[0];
+                        if (title == null || title.isBlank()) title = "New conversation";
+                        result.add(new ConversationInfo(
+                                id,
+                                title,
+                                rows.getInt("message_count"),
+                                created == null ? updated.toInstant() : created.toInstant(),
+                                updated.toInstant(),
+                                meta[1],
+                                meta[2],
+                                meta[3]));
                     }
                 }
             }
         }
-        return result.stream().sorted(Comparator.comparing(ConversationInfo::updatedAt).reversed()
-                        .thenComparing(ConversationInfo::id)).limit(limit).toList();
+        return result;
     }
 
     @Override
@@ -427,9 +511,12 @@ public final class MariaDbConversationStore implements ConversationStore {
                     }
                 }
                 try (PreparedStatement create = connection.prepareStatement(
-                        "INSERT INTO aster_conversation (id,title,tenant_id,workspace_id) VALUES (?,?,?,?)")) {
+                        "INSERT INTO aster_conversation (id,title,tenant_id,workspace_id,owner_user_id,visibility) VALUES (?,?,?,?,?,?)")) {
                     create.setString(1, target); create.setString(2, targetTitle); create.setString(3, tenant);
-                    create.setString(4, expected.workspaceId()); create.executeUpdate();
+                    create.setString(4, expected.workspaceId());
+                    create.setString(5, expected.ownerUserId());
+                    create.setString(6, expected.visibility());
+                    create.executeUpdate();
                 }
                 try (PreparedStatement head = connection.prepareStatement(
                         "INSERT INTO aster_session_event_head (session_id,tenant_id,sequence_no) VALUES (?,?,1)")) {
@@ -585,7 +672,7 @@ public final class MariaDbConversationStore implements ConversationStore {
     private SourceIdentity sourceIdentity(Connection connection, String conversationId) throws SQLException {
         // Match the event log's own session-id lookup semantics. Legacy conversation and event
         // tables can have different collations, so comparing their ID columns directly fails.
-        String sql = "SELECT c.workspace_id, "
+        String sql = "SELECT c.workspace_id, c.owner_user_id, c.visibility, "
                 + "(SELECT e.id FROM aster_session_event e WHERE e.session_id=? AND e.tenant_id=c.tenant_id "
                 + "AND e.event_type IN (?,?) ORDER BY e.sequence_no DESC LIMIT 1) AS lifecycle_id, "
                 + "(SELECT e.event_type FROM aster_session_event e WHERE e.session_id=? AND e.tenant_id=c.tenant_id "
@@ -607,7 +694,9 @@ public final class MariaDbConversationStore implements ConversationStore {
                 if (!rows.next() || SessionEventTypes.DELETED.equals(rows.getString("lifecycle_type"))) return null;
                 String generation = rows.getString("lifecycle_id");
                 if (generation == null) generation = rows.getString("first_id");
-                return generation == null ? null : new SourceIdentity(rows.getString("workspace_id"), generation);
+                return generation == null ? null : new SourceIdentity(
+                        rows.getString("workspace_id"), generation,
+                        rows.getString("owner_user_id"), rows.getString("visibility"));
             }
         }
     }
@@ -796,6 +885,18 @@ public final class MariaDbConversationStore implements ConversationStore {
                 alter.executeUpdate();
             }
             try (PreparedStatement alter = connection.prepareStatement(
+                    "ALTER TABLE aster_conversation ADD COLUMN IF NOT EXISTS owner_user_id VARCHAR(128) NULL")) {
+                alter.executeUpdate();
+            }
+            try (PreparedStatement alter = connection.prepareStatement(
+                    "ALTER TABLE aster_conversation ADD COLUMN IF NOT EXISTS visibility VARCHAR(16) NOT NULL DEFAULT 'WORKSPACE'")) {
+                alter.executeUpdate();
+            }
+            try (PreparedStatement alter = connection.prepareStatement(
+                    "ALTER TABLE aster_conversation ADD INDEX IF NOT EXISTS idx_aster_conversation_owner (tenant_id, owner_user_id)")) {
+                alter.executeUpdate();
+            }
+            try (PreparedStatement alter = connection.prepareStatement(
                     "ALTER TABLE aster_conversation ADD INDEX IF NOT EXISTS idx_aster_conversation_workspace (tenant_id, workspace_id)")) {
                 alter.executeUpdate();
             }
@@ -822,7 +923,7 @@ public final class MariaDbConversationStore implements ConversationStore {
     }
 
     private Connection connection() throws SQLException {
-        return DriverManager.getConnection(jdbcUrl, username, password);
+        return io.github.git13166956007.aster.persistence.MariaDbConnectionPool.getConnection(jdbcUrl, username, password);
     }
 
     private static String workspaceId(Connection connection, String conversationId, String tenant)

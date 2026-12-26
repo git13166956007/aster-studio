@@ -39,10 +39,11 @@ public final class GitToolProvider {
         // --- workspace_git_diff ---
         ObjectNode diffSchema = objectMapper.createObjectNode();
         diffSchema.put("type", "object");
-        ObjectNode stagedProp = diffSchema.putObject("staged");
+        ObjectNode diffProps = diffSchema.putObject("properties");
+        ObjectNode stagedProp = diffProps.putObject("staged");
         stagedProp.put("type", "boolean");
         stagedProp.put("description", "Show staged changes instead of unstaged. Default false.");
-        ObjectNode fileProp = diffSchema.putObject("file");
+        ObjectNode fileProp = diffProps.putObject("file");
         fileProp.put("type", "string");
         fileProp.put("description", "Optional: diff only this file or directory.");
         
@@ -67,7 +68,8 @@ public final class GitToolProvider {
         // --- workspace_git_log ---
         ObjectNode logSchema = objectMapper.createObjectNode();
         logSchema.put("type", "object");
-        ObjectNode countProp = logSchema.putObject("count");
+        ObjectNode logProps = logSchema.putObject("properties");
+        ObjectNode countProp = logProps.putObject("count");
         countProp.put("type", "integer");
         countProp.put("description", "Number of recent commits (1-50, default 10).");
         

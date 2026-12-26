@@ -127,11 +127,20 @@ npm run build
 
 前端构建产物位于 `frontend-react/dist/`。
 
-## 安全与恢复
+## 安全与多租户隔离
 
-默认配置面向本地开发，尚未提供完整的多用户数据隔离。通过公网或 Cloudflare Tunnel 开放访问前，请配置认证与授权，并检查会话数据和工具权限。Shell 及工作区命令默认在 Docker 沙箱中运行，可访问和修改的是已挂载工作空间内的文件；沙箱默认无法读取宿主机进程或诊断宿主机 JVM。
+Aster Studio 内置面向 B 端多租户与多用户场景的核心安全治理能力：
 
-流式内容通常约每秒持久化一次。网络断开后可尝试重连；进程异常退出时，只能恢复最后一次成功保存的内容。当前恢复流程仅支持单应用实例。更多细节见[运行时参考](docs/runtime-reference.md)。
+- **用户级隔离与可见性**：会话支持 `owner_user_id` 与可见性控制（`PRIVATE` 仅自己 / `WORKSPACE` 工作区共享 / `TENANT` 租户共享），并在查询、搜索、附件和运行控制接口上校验归属与工作区成员资格；支持通过 `PATCH /api/v1/conversations/{id}/visibility` 调整。
+- **多级 RBAC 角色体系**：支持 `super_admin`、`admin`、`tenant_admin`、`workspace_admin`、`auditor` 与 `user`。审计员可只读查看与导出审计日志及配额明细；租户管理员与工作区管理员可跨用户审批运行中的高危工具调用（双人信息均写入审计日志）。
+- **运行时与沙箱隔离**：MCP 连接、工具、订阅与重连状态按租户完全隔离；支持 `ASTER_REQUIRE_DOCKER_SANDBOX=true` 强制启用 Docker 沙箱（禁用宿主机回退）。
+- **三级配额与成本治理**：支持按 `租户 → 工作区 → 用户` 统计与限制每日 Token 与费用（`GET /api/v1/quotas/breakdown`）。
+- **DLP 数据防泄露与审计合规**：支持按租户配置 `OFF` / `REDACT` / `BLOCK` 策略检测密钥、身份证、手机号、邮箱与自定义正则（输入与工具输出均会检查）；审计日志支持后端 CSV/JSON 导出（`GET /api/v1/audit/export`）及异步 SIEM Webhook 转发（`ASTER_AUDIT_SIEM_WEBHOOK_URL`）。
+- **无状态多副本基础能力**：启用持久化时，会话级工具审批通过 MariaDB（`aster_session_approval`）跨实例共享；附件存储支持本地或 S3/MinIO 兼容对象存储（`ASTER_STORAGE_TYPE=s3`）。
+
+默认本地配置为单人免认证模式（`ASTER_ENFORCE_AUTHENTICATION=false`）。对外开放或用于多团队生产环境前，请务必启用认证（API Key 或 OIDC）、配置 `ASTER_REQUIRE_DOCKER_SANDBOX=true`、TLS 与对象存储。
+
+流式内容通常约每秒持久化一次；网络断开后可尝试重连，进程异常退出时只能恢复最后一次成功保存的内容。更多细节见[运行时参考](docs/runtime-reference.md)。
 
 ## 文档
 

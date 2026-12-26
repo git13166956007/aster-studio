@@ -42,6 +42,40 @@ public class MariaDbRunStore implements RunStore {
     }
 
     @Override
+    public List<RunData> listRuns(String conversationId, String planId, String parentRunId) throws SQLException {
+        if (conversationId == null && planId == null && parentRunId == null) return listRuns();
+        StringBuilder sql = new StringBuilder(
+                "SELECT id, tenant_id, parent_run_id, kind, status, conversation_id, plan_id, step_id, agent_id, model_id, workspace_id, user_id, "
+                        + "started_at, completed_at, error_text, output_text FROM aster_run WHERE tenant_id=?");
+        List<String> params = new ArrayList<>();
+        params.add(TenantContext.get());
+        if (conversationId != null) {
+            sql.append(" AND conversation_id=?");
+            params.add(conversationId);
+        }
+        if (planId != null) {
+            sql.append(" AND plan_id=?");
+            params.add(planId);
+        }
+        if (parentRunId != null) {
+            sql.append(" AND parent_run_id=?");
+            params.add(parentRunId);
+        }
+        sql.append(" ORDER BY started_at DESC, id");
+        List<RunData> result = new ArrayList<>();
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+            for (int i = 0; i < params.size(); i++) {
+                statement.setString(i + 1, params.get(i));
+            }
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) result.add(readRun(rows));
+            }
+        }
+        return result;
+    }
+
+    @Override
     public List<RunEventData> listEvents(String runId) throws SQLException {
         List<RunEventData> result = new ArrayList<>();
         List<Integer> blockedItems = new ArrayList<>();
@@ -588,6 +622,16 @@ public class MariaDbRunStore implements RunStore {
                      "ALTER TABLE aster_run ADD INDEX IF NOT EXISTS idx_aster_run_tenant (tenant_id, started_at)")) {
             statement.executeUpdate();
         }
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "ALTER TABLE aster_run ADD INDEX IF NOT EXISTS idx_aster_run_conv (tenant_id, conversation_id)")) {
+            statement.executeUpdate();
+        } catch (SQLException ignored) { }
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "ALTER TABLE aster_run ADD INDEX IF NOT EXISTS idx_aster_run_parent (tenant_id, parent_run_id)")) {
+            statement.executeUpdate();
+        } catch (SQLException ignored) { }
     }
 
     private void preserveStartedAt() throws SQLException {
@@ -614,7 +658,7 @@ public class MariaDbRunStore implements RunStore {
     }
 
     protected Connection connection() throws SQLException {
-        return DriverManager.getConnection(jdbcUrl, username, password);
+        return io.github.git13166956007.aster.persistence.MariaDbConnectionPool.getConnection(jdbcUrl, username, password);
     }
 
     private static Instant instant(Timestamp timestamp) {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, Download, FileText, TerminalIcon, X } from "lucide-react";
+import { Bot, Check, Copy, Download, FileDiff, FileText, RotateCcw, TerminalIcon, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Item,
@@ -19,11 +19,12 @@ import {
   ChainOfThoughtHeader,
   ChainOfThoughtStep,
 } from "@/components/ai-elements/chain-of-thought";
-import { api, type AttachmentSummary } from "@/utils/api";
-import { formatElapsed, matchReasoningTimings, matchToolTimings } from "@/utils/run-timing";
+import { api, type AttachmentSummary, type RunFileDiff, type RunSummary } from "@/utils/api";
+import { formatElapsed, matchReasoningTimings, matchToolTimings, timestamp } from "@/utils/run-timing";
 import {
   formatToolValue,
   projectRunEvents,
+  type AskUserPrompt,
   type ChatMessage,
   type ProcessStep,
 } from "./chat-types";
@@ -254,6 +255,269 @@ export function AnswerVersions({ conversationId, eventId, revision, disabled, on
     <span>{index + 1} / {versions.length}</span>
     <button type="button" aria-label="下一个回答版本" disabled={disabled || index === versions.length - 1} onClick={() => onSelect(versions[index + 1].conversationId)}>›</button>
   </span>;
+}
+
+export function AskUserCard({ prompt, disabled = false, onSubmit }: {
+  prompt: AskUserPrompt;
+  disabled?: boolean;
+  onSubmit: (answer: string) => void;
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [custom, setCustom] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+
+  const toggle = (option: string) => {
+    setSelected((prev) => prev.includes(option) ? prev.filter((item) => item !== option) : [...prev, option]);
+  };
+
+  const commit = (answer: string) => {
+    const trimmed = answer.trim();
+    if (!trimmed || disabled || submitted) return;
+    setSubmitted(true);
+    onSubmit(trimmed);
+  };
+
+  if (submitted) return null;
+
+  return (
+    <div className="mt-3 w-full max-w-2xl rounded-2xl border bg-card p-4 shadow-xs">
+      <div className="text-xs font-medium text-muted-foreground">需要你的确认</div>
+      <div className="mt-1 text-sm font-medium">{prompt.question}</div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {prompt.options.map((option) => {
+          const isRecommended = prompt.recommended === option;
+          const isSelected = selected.includes(option);
+          return (
+            <Button
+              key={option}
+              type="button"
+              size="sm"
+              disabled={disabled}
+              variant={isSelected ? "default" : "outline"}
+              className="rounded-full"
+              onClick={() => prompt.multiSelect ? toggle(option) : commit(option)}
+            >
+              {isRecommended ? `推荐：${option}` : option}
+            </Button>
+          );
+        })}
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input
+          value={custom}
+          disabled={disabled}
+          onChange={(e) => setCustom(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing && custom.trim()) {
+              e.preventDefault();
+              commit(custom);
+            }
+          }}
+          placeholder="或输入自定义回答…"
+          className="h-8 min-w-48 flex-1 rounded-full border bg-background px-3 text-xs outline-none focus:ring-2 focus:ring-ring/30"
+        />
+        {prompt.multiSelect ? (
+          <Button
+            type="button"
+            size="sm"
+            disabled={disabled || (!selected.length && !custom.trim())}
+            onClick={() => commit([...selected, ...(custom.trim() ? [custom.trim()] : [])].join("、"))}
+          >
+            提交选择
+          </Button>
+        ) : custom.trim() ? (
+          <Button type="button" size="sm" disabled={disabled} onClick={() => commit(custom)}>
+            发送
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function InlineDiffReviewCard({ runId }: { runId: string }) {
+  const [diffs, setDiffs] = useState<RunFileDiff[]>([]);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void api.runDiff(runId).then((items) => {
+      if (active) setDiffs(items);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [runId]);
+
+  if (diffs.length === 0) return null;
+
+  const addedTotal = diffs.reduce((sum, d) => sum + d.addedLines, 0);
+  const removedTotal = diffs.reduce((sum, d) => sum + d.removedLines, 0);
+
+  async function rewind(filePath?: string) {
+    const prompt = filePath
+      ? `确认将文件 ${filePath} 回滚到本次运行执行前状态吗？`
+      : "确认将本次运行修改/创建的全部工作区文件回滚到执行前状态吗？";
+    if (!window.confirm(prompt)) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const res = await api.rewindRun(runId, filePath);
+      setNotice(
+        filePath
+          ? `已回滚 ${filePath}（恢复 ${res.restoredFiles.length}，删除 ${res.deletedFiles.length}）。`
+          : `已全部回滚（恢复 ${res.restoredFiles.length}，删除 ${res.deletedFiles.length}）。`,
+      );
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "回滚失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="w-full rounded-xl border bg-card">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-3.5 py-2.5 text-xs hover:bg-muted/40">
+        <FileDiff className="size-4 text-muted-foreground" />
+        <span className="font-medium">文件变更审核（{diffs.length}）</span>
+        <span className="text-emerald-700">+{addedTotal}</span>
+        <span className="text-red-700">-{removedTotal}</span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          className="ml-auto h-6 px-2 text-[11px]"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void rewind();
+          }}
+        >
+          <RotateCcw className="size-3" />全部回滚
+        </Button>
+      </summary>
+      <div className="space-y-2 border-t p-3">
+        {notice ? <p className="text-xs text-emerald-700">{notice}</p> : null}
+        {diffs.map((d) => (
+          <details key={d.relativePath} className="rounded-md border bg-background">
+            <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-1.5 text-xs hover:bg-muted/40">
+              <code className="font-mono font-medium">{d.relativePath}</code>
+              {!d.existedBefore ? <span className="text-emerald-700">新建</span> : null}
+              <span className="ml-auto text-emerald-700">+{d.addedLines}</span>
+              <span className="text-red-700">-{d.removedLines}</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                className="h-6 px-2 text-[11px]"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void rewind(d.relativePath);
+                }}
+              >
+                回滚此文件
+              </Button>
+            </summary>
+            <pre className="max-h-56 overflow-auto border-t bg-muted/20 p-2.5 font-mono text-[11px] leading-5">
+              {d.unifiedDiff.split("\n").map((line, idx) => {
+                const cls = line.startsWith("+ ")
+                  ? "text-emerald-700"
+                  : line.startsWith("- ")
+                    ? "text-red-700"
+                    : "text-muted-foreground";
+                return <div key={idx} className={cls}>{line}</div>;
+              })}
+            </pre>
+          </details>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+export function SubAgentTreeCard({ runId, running, onRootTerminal }: {
+  runId: string;
+  running: boolean;
+  onRootTerminal?: (root: RunSummary) => void;
+}) {
+  const [children, setChildren] = useState<RunSummary[]>([]);
+  const onRootTerminalRef = useRef(onRootTerminal);
+  onRootTerminalRef.current = onRootTerminal;
+
+  useEffect(() => {
+    let active = true;
+    let terminalPolls = 0;
+    let notified = false;
+    const isTerminal = (status?: string) =>
+      ["COMPLETED", "FAILED", "CANCELLED"].includes((status || "").toUpperCase());
+    const load = () => {
+      void api.runTree(runId).then((items) => {
+        if (!active) return;
+        setChildren(items.filter((item) => item.id !== runId));
+        if (running && !notified) {
+          const root = items.find((item) => item.id === runId);
+          if (root && isTerminal(root.status)) {
+            terminalPolls += 1;
+            if (terminalPolls >= 2) {
+              notified = true;
+              onRootTerminalRef.current?.(root);
+            }
+          } else {
+            terminalPolls = 0;
+          }
+        }
+      }).catch(() => {});
+    };
+    load();
+    if (!running) return () => { active = false; };
+    const timer = window.setInterval(load, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [runId, running]);
+
+  if (children.length === 0) return null;
+
+  const doneCount = children.filter((c) => ["COMPLETED", "FAILED", "CANCELLED"].includes((c.status || "").toUpperCase())).length;
+
+  return (
+    <div className="w-full rounded-xl border bg-card px-3.5 py-2.5">
+      <div className="flex items-center gap-2 text-xs font-medium">
+        <Bot className="size-4 text-muted-foreground" />
+        <span>子智能体进度</span>
+        <span className="ml-auto text-muted-foreground tabular-nums">{doneCount} / {children.length} 完成</span>
+      </div>
+      <div className="mt-2 space-y-1.5">
+        {children.map((child) => {
+          const status = (child.status || "UNKNOWN").toUpperCase();
+          const started = timestamp(child.startedAt);
+          const ended = timestamp(child.completedAt);
+          const elapsed = started != null && ended != null && ended >= started ? formatElapsed(ended - started) : null;
+          const badgeCls = status === "COMPLETED"
+            ? "bg-emerald-100 text-emerald-800"
+            : status === "FAILED"
+              ? "bg-red-100 text-red-800"
+              : status === "WAITING_APPROVAL"
+                ? "bg-amber-100 text-amber-800"
+                : "bg-blue-100 text-blue-800";
+          const snippet = (child.error || child.errorText || child.output || "").slice(0, 140);
+          return (
+            <div key={child.id} className="rounded-md border bg-background px-2.5 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{child.agentId || child.kind || "sub-agent"}</span>
+                <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${badgeCls}`}>{status}</span>
+                {elapsed ? <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">{elapsed}</span> : null}
+              </div>
+              {snippet ? <p className="mt-1 truncate text-[11px] text-muted-foreground">{snippet}</p> : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export function ArtifactDrawer({ title, content, onClose }: {
