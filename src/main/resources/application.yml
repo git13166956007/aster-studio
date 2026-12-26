@@ -1,0 +1,122 @@
+spring:
+  application:
+    name: aster-studio
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 11MB
+
+server:
+  port: ${SERVER_PORT:18080}
+
+aster:
+  model:
+    provider: ${ASTER_MODEL_PROVIDER:${DEEPSEEK_PROVIDER:deepseek}}
+    base-url: ${ASTER_MODEL_BASE_URL:${DEEPSEEK_BASE_URL:}}
+    api-key: ${ASTER_MODEL_API_KEY:${DEEPSEEK_API_KEY:}}
+    name: ${ASTER_MODEL_NAME:${DEEPSEEK_MODEL:}}
+    proxy-host: ${DEEPSEEK_PROXY_HOST:}
+    proxy-port: ${DEEPSEEK_PROXY_PORT:0}
+  xai:
+    api-key: ${XAI_API_KEY:}
+    base-url: ${XAI_BASE_URL:https://api.x.ai/v1}
+    model: ${XAI_MODEL:}
+  persistence:
+    enabled: ${ASTER_PERSISTENCE_ENABLED:true}
+    jdbc-url: ${ASTER_DB_URL:jdbc:mariadb://127.0.0.1:3307/aster}
+    username: ${ASTER_DB_USER:aster}
+    password: ${ASTER_DB_PASSWORD:aster-local-password}
+    max-history-messages: ${ASTER_MAX_HISTORY_MESSAGES:24}
+    max-context-tokens: ${ASTER_MAX_CONTEXT_TOKENS:12000}
+  context:
+    max-provider-tokens: ${ASTER_CONTEXT_MAX_PROVIDER_TOKENS:4000}
+  security:
+    allowed-hosts: ${ASTER_SECURITY_ALLOWED_HOSTS:localhost,127.0.0.1,[::1]}
+    kms:
+      enabled: ${ASTER_KMS_ENABLED:false}
+      provider: ${ASTER_KMS_PROVIDER:aws-secrets-manager}
+      current-secret-id: ${ASTER_KMS_CURRENT_SECRET_ID:}
+      current-secret-field: ${ASTER_KMS_CURRENT_SECRET_FIELD:secret}
+      previous-secret-id: ${ASTER_KMS_PREVIOUS_SECRET_ID:}
+      previous-secret-field: ${ASTER_KMS_PREVIOUS_SECRET_FIELD:secret}
+      region: ${ASTER_KMS_REGION:}
+      endpoint: ${ASTER_KMS_ENDPOINT:}
+    oidc:
+      enabled: ${ASTER_OIDC_ENABLED:false}
+      discovery-url: ${ASTER_OIDC_DISCOVERY_URL:}
+      issuer: ${ASTER_OIDC_ISSUER:}
+      audience: ${ASTER_OIDC_AUDIENCE:}
+      tenant-claim: ${ASTER_OIDC_TENANT_CLAIM:tid}
+      default-tenant: ${ASTER_OIDC_DEFAULT_TENANT:default}
+      roles-claims: ${ASTER_OIDC_ROLES_CLAIMS:roles}
+      group-roles: ${ASTER_OIDC_GROUP_ROLES:}
+      key-cache-seconds: ${ASTER_OIDC_KEY_CACHE_SECONDS:3600}
+    authorization:
+      tools-default-deny: ${ASTER_AUTHORIZATION_TOOLS_DEFAULT_DENY:false}
+      role-tool-bindings: ${ASTER_AUTHORIZATION_ROLE_TOOL_BINDINGS:}
+    secret-key: ${ASTER_SECRET_KEY:}
+    secret-key-file: ${ASTER_SECRET_KEY_FILE:.aster-secret-key}
+    previous-secret-key: ${ASTER_PREVIOUS_SECRET_KEY:}
+    previous-secret-key-file: ${ASTER_PREVIOUS_SECRET_KEY_FILE:.aster-previous-secret-key}
+    admin-api-key: ${ASTER_ADMIN_API_KEY:}
+    enforce-authentication: ${ASTER_ENFORCE_AUTHENTICATION:false}
+    auth-rate-limit:
+      max-failures: ${ASTER_AUTH_RATE_LIMIT_MAX_FAILURES:10}
+      failure-window-seconds: ${ASTER_AUTH_RATE_LIMIT_FAILURE_WINDOW_SECONDS:300}
+      block-seconds: ${ASTER_AUTH_RATE_LIMIT_BLOCK_SECONDS:300}
+    api-rate-limit:
+      enabled: ${ASTER_API_RATE_LIMIT_ENABLED:false}
+      max-requests: ${ASTER_API_RATE_LIMIT_MAX_REQUESTS:300}
+      window-seconds: ${ASTER_API_RATE_LIMIT_WINDOW_SECONDS:60}
+  agent:
+    max-turns: ${ASTER_AGENT_MAX_TURNS:8}
+  memory:
+    user-root: ${ASTER_USER_MEMORY_ROOT:${user.home}/.aster/users}
+    auto-extract:
+      enabled: ${ASTER_MEMORY_AUTO_EXTRACT_ENABLED:false}
+      max-records: ${ASTER_MEMORY_AUTO_EXTRACT_MAX_RECORDS:3}
+    workspace-tools:
+      enabled: ${ASTER_MEMORY_WORKSPACE_TOOLS_ENABLED:true}
+  retention:
+    enabled: ${ASTER_RETENTION_ENABLED:false}
+    tenants: ${ASTER_RETENTION_TENANTS:default}
+    conversation-hours: ${ASTER_RETENTION_CONVERSATION_HOURS:720}
+    run-hours: ${ASTER_RETENTION_RUN_HOURS:168}
+    memory-hours: ${ASTER_RETENTION_MEMORY_HOURS:4320}
+    file-hours: ${ASTER_RETENTION_FILE_HOURS:168}
+    workspace-memory-min-confidence: ${ASTER_RETENTION_WORKSPACE_MEMORY_MIN_CONFIDENCE:0.7}
+  tools:
+    workspace:
+      enabled: ${ASTER_WORKSPACE_TOOLS_ENABLED:false}
+      directory: ${ASTER_WORKSPACE_DIR:.}
+      max-read-bytes: ${ASTER_WORKSPACE_MAX_READ_BYTES:1000000}
+      max-write-bytes: ${ASTER_WORKSPACE_MAX_WRITE_BYTES:1000000}
+      write-enabled: ${ASTER_WORKSPACE_WRITE_ENABLED:false}
+    process:
+      enabled: ${ASTER_WORKSPACE_PROCESS_ENABLED:false}
+      allowed-commands: ${ASTER_WORKSPACE_PROCESS_COMMANDS:}
+      max-timeout-seconds: ${ASTER_WORKSPACE_PROCESS_MAX_TIMEOUT_SECONDS:120}
+      max-output-bytes: ${ASTER_WORKSPACE_PROCESS_MAX_OUTPUT_BYTES:1000000}
+      sandbox:
+        mode: ${ASTER_WORKSPACE_PROCESS_SANDBOX_MODE:docker}
+        allow-host-execution: ${ASTER_WORKSPACE_PROCESS_SANDBOX_ALLOW_HOST_EXECUTION:false}
+        image: ${ASTER_WORKSPACE_PROCESS_SANDBOX_IMAGE:debian@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db}
+        memory: ${ASTER_WORKSPACE_PROCESS_SANDBOX_MEMORY:256m}
+        cpus: ${ASTER_WORKSPACE_PROCESS_SANDBOX_CPUS:0.5}
+        read-only-workspace: ${ASTER_WORKSPACE_PROCESS_SANDBOX_READ_ONLY_WORKSPACE:false}
+        pids-limit: ${ASTER_WORKSPACE_PROCESS_SANDBOX_PIDS_LIMIT:128}
+        temp-storage-mb: ${ASTER_WORKSPACE_PROCESS_SANDBOX_TEMP_STORAGE_MB:64}
+    shell:
+      enabled: ${ASTER_SHELL_TOOL_ENABLED:true}
+  workspace:
+    root: ${ASTER_WORKSPACE_ROOT:${user.home}/.aster/workspaces}
+    max-total-bytes: ${ASTER_WORKSPACE_MAX_TOTAL_BYTES:1073741824}
+  skills:
+    directory: ${ASTER_SKILLS_DIR:skills}
+  plugins:
+    directory: ${ASTER_PLUGINS_DIR:plugins}
+  mcp:
+    reconnect:
+      initial-delay-ms: ${ASTER_MCP_RECONNECT_INITIAL_DELAY_MS:1000}
+      max-delay-ms: ${ASTER_MCP_RECONNECT_MAX_DELAY_MS:60000}
+      max-attempts: ${ASTER_MCP_RECONNECT_MAX_ATTEMPTS:8}
