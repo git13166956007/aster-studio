@@ -1,0 +1,234 @@
+.env.example
+  h_eb697744b14c1b 46-49,63-72
+README.en.md
+  h_eb697744b14c1b 130,132,134-143
+README.md
+  h_eb697744b14c1b 130,132,134-143
+frontend-react/src/App.tsx
+  h_eb697744b14c1b 34,466
+frontend-react/src/components/ChatComposer.tsx
+  h_eb697744b14c1b 1,13,19,96-104,111,143-144,162-164,184-187,230-238,245-252,297-306,343-362,371-378,407,478-539,542,570-572,586,602,604,651-653,655-656,659-669,674
+frontend-react/src/components/CommandPalette.tsx
+  h_eb697744b14c1b 1-83
+frontend-react/src/components/ai-elements/context-usage.tsx
+  h_eb697744b14c1b 25-28
+frontend-react/src/components/ai-elements/model-selector.tsx
+  h_eb697744b14c1b 29,31
+frontend-react/src/components/chat/ChatMessageParts.tsx
+  h_eb697744b14c1b 2,22-23,27,260-522
+frontend-react/src/components/chat/chat-types.ts
+  h_eb697744b14c1b 209-242
+frontend-react/src/utils/api.ts
+  h_eb697744b14c1b 10-28,71,171-172,257-264,275-292,396,585,607,636,852,860-863,865-875,909-912,930-955,959-967,1020-1021
+frontend-react/src/utils/message-queue.ts
+  h_eb697744b14c1b 1-30
+frontend-react/src/views/AgentsView.tsx
+  h_eb697744b14c1b 11-17,20-29,34-35,42,48-53,56-57,96,99,102,104-107,109,113,117-131,139-147,261,266-302,307-340,346-347,359-362,365-371,377-397
+frontend-react/src/views/AuditView.tsx
+  h_eb697744b14c1b 53-68,76-78
+frontend-react/src/views/ChatView.tsx
+  h_eb697744b14c1b 39,44,58,60,63,93-95,139-173,726-729,856-858,889,1194,1233-1246,1270-1271,1300-1311,1359-1397
+frontend-react/src/views/ConversationsView.tsx
+  h_eb697744b14c1b 59-65,100-112
+frontend-react/src/views/HooksView.tsx
+  h_eb697744b14c1b 102-104
+frontend-react/src/views/MetricsView.tsx
+  h_eb697744b14c1b 7,17-21,31,35,43,51-74,142-202
+frontend-react/src/views/RunsView.tsx
+  h_eb697744b14c1b 49-53,56-61,116-128
+frontend-react/src/views/SecurityView.tsx
+  h_eb697744b14c1b 9,15-17,26-27,33-45,48-49,56-77,179-181,184,186,228-239,287-352
+frontend-react/src/views/WorkspacesView.tsx
+  h_eb697744b14c1b 6,22,26-34,146,148-168
+frontend-react/tests/utils.test.ts
+  h_eb697744b14c1b 6-7,182-231
+src/main/java/io/github/git13166956007/aster/agent/AgentLoop.java
+  h_eb697744b14c1b 73-74,82-104,318,348-356,363-373,375-376,378-407,732,769-777,784-794,796-818,820-831,939,1054,1128,1200-1368,1569-1584,1598-1608,2027-2041
+src/main/java/io/github/git13166956007/aster/agent/MariaDbAgentProfileStore.java
+  h_eb697744b14c1b 122
+src/main/java/io/github/git13166956007/aster/agent/MariaDbSubAgentProfileStore.java
+  h_eb697744b14c1b 59,139
+src/main/java/io/github/git13166956007/aster/attachment/AttachmentService.java
+  h_eb697744b14c1b 26,30-33,35,67-68,70-72,74,94-104,107,120-123,125,127,129,132
+src/main/java/io/github/git13166956007/aster/attachment/AwsSigV4Signer.java
+  h_eb697744b14c1b 1-101
+src/main/java/io/github/git13166956007/aster/attachment/BlobStorage.java
+  h_eb697744b14c1b 1-14
+src/main/java/io/github/git13166956007/aster/attachment/LocalBlobStorage.java
+  h_eb697744b14c1b 1-52
+src/main/java/io/github/git13166956007/aster/attachment/S3CompatibleBlobStorage.java
+  h_eb697744b14c1b 1-120
+src/main/java/io/github/git13166956007/aster/checkpoint/CheckpointService.java
+  h_eb697744b14c1b 123-168
+src/main/java/io/github/git13166956007/aster/checkpoint/MariaDbCheckpointStore.java
+  h_eb697744b14c1b 97
+src/main/java/io/github/git13166956007/aster/config/AsterRuntimeConfiguration.java
+  h_eb697744b14c1b 262-267,372-378,818-832,869-870,873-880,1096-1097,1104-1105,1202-1211,1214-1216
+src/main/java/io/github/git13166956007/aster/context/ContextManager.java
+  h_eb697744b14c1b 23-27,119,133-136,140-161,173,240-243,365,394,415,422-423,431,436-452,882-890
+src/main/java/io/github/git13166956007/aster/context/ConversationInfo.java
+  h_eb697744b14c1b 4,7-12,15-20,22,28-37
+src/main/java/io/github/git13166956007/aster/context/ConversationStore.java
+  h_eb697744b14c1b 9-17,31-39
+src/main/java/io/github/git13166956007/aster/context/InMemoryConversationStore.java
+  h_eb697744b14c1b 35-40,44-45,54-55,61-75,89,115,169,188-189,205-206,223-224,262-263,357
+src/main/java/io/github/git13166956007/aster/context/MariaDbConversationStore.java
+  h_eb697744b14c1b 51-56,59-60,64,69-70,92-113,165-166,168-230,235,514,516-519,675,697-699,887-898,926
+src/main/java/io/github/git13166956007/aster/context/ProjectRulesLoader.java
+  h_eb697744b14c1b 1-155
+src/main/java/io/github/git13166956007/aster/hook/HookEvent.java
+  h_eb697744b14c1b 7-9
+src/main/java/io/github/git13166956007/aster/hook/MariaDbHookStore.java
+  h_eb697744b14c1b 145
+src/main/java/io/github/git13166956007/aster/mcp/MariaDbMcpHealthStore.java
+  h_eb697744b14c1b 111
+src/main/java/io/github/git13166956007/aster/mcp/MariaDbMcpServerStore.java
+  h_eb697744b14c1b 241
+src/main/java/io/github/git13166956007/aster/mcp/McpClientManager.java
+  h_eb697744b14c1b 99-116,118-119,124,126-127,131-132,134-138,143,153-154,156,161,172,175-182,187-188,203,209-210,231,250,266-268,271-276,284-285,287,293-294,305-306,317,323-324,333,336,344,349,353-366,375-377,391-393,406-408,414,416,419-420,432,434,438,444,446-447,455,458,460-461,465,481-484,493,495-496,516,532,537-539,569-571,729-732,736,738,740,742-750,752-753,757-759,762-763,765,769-770
+src/main/java/io/github/git13166956007/aster/memory/MariaDbMemoryStore.java
+  h_eb697744b14c1b 330
+src/main/java/io/github/git13166956007/aster/model/MariaDbModelProfileStore.java
+  h_eb697744b14c1b 184
+src/main/java/io/github/git13166956007/aster/model/ModelRouter.java
+  h_eb697744b14c1b 65,106,171-172,178-198
+src/main/java/io/github/git13166956007/aster/persistence/MariaDbConnectionPool.java
+  h_eb697744b14c1b 1-145
+src/main/java/io/github/git13166956007/aster/plan/AdaptivePlanService.java
+  h_eb697744b14c1b 61,113,125-126
+src/main/java/io/github/git13166956007/aster/plan/MariaDbPlanStore.java
+  h_eb697744b14c1b 227
+src/main/java/io/github/git13166956007/aster/plan/PlanExecutor.java
+  h_eb697744b14c1b 164,166-167,169
+src/main/java/io/github/git13166956007/aster/plan/PlanRegistry.java
+  h_eb697744b14c1b 343,346
+src/main/java/io/github/git13166956007/aster/quota/InMemoryScopedQuotaStore.java
+  h_eb697744b14c1b 1-33
+src/main/java/io/github/git13166956007/aster/quota/MariaDbScopedQuotaStore.java
+  h_eb697744b14c1b 1-129
+src/main/java/io/github/git13166956007/aster/quota/ScopedQuota.java
+  h_eb697744b14c1b 1-51
+src/main/java/io/github/git13166956007/aster/quota/ScopedQuotaStore.java
+  h_eb697744b14c1b 1-11
+src/main/java/io/github/git13166956007/aster/quota/TenantQuotaService.java
+  h_eb697744b14c1b 5,10,13-16,18,36,50-96,99-108,110-113,118-122,138-183,189-195
+src/main/java/io/github/git13166956007/aster/run/MariaDbChatTurnStore.java
+  h_eb697744b14c1b 125
+src/main/java/io/github/git13166956007/aster/run/MariaDbRunStore.java
+  h_eb697744b14c1b 44-77,625-634,661
+src/main/java/io/github/git13166956007/aster/run/RunManager.java
+  h_eb697744b14c1b 222-225
+src/main/java/io/github/git13166956007/aster/run/RunStore.java
+  h_eb697744b14c1b 8-15
+src/main/java/io/github/git13166956007/aster/security/AdminAuthorizationFilter.java
+  h_eb697744b14c1b 21,25-29,49-50,52-62,68,73-76,80,83,104
+src/main/java/io/github/git13166956007/aster/security/DlpPolicy.java
+  h_eb697744b14c1b 1-39
+src/main/java/io/github/git13166956007/aster/security/DlpPolicyStore.java
+  h_eb697744b14c1b 1-7
+src/main/java/io/github/git13166956007/aster/security/DlpService.java
+  h_eb697744b14c1b 1-127
+src/main/java/io/github/git13166956007/aster/security/InMemoryDlpPolicyStore.java
+  h_eb697744b14c1b 1-18
+src/main/java/io/github/git13166956007/aster/security/MariaDbApiKeyStore.java
+  h_eb697744b14c1b 218
+src/main/java/io/github/git13166956007/aster/security/MariaDbAuditLogger.java
+  h_eb697744b14c1b 120
+src/main/java/io/github/git13166956007/aster/security/MariaDbDlpPolicyStore.java
+  h_eb697744b14c1b 1-104
+src/main/java/io/github/git13166956007/aster/security/MariaDbIdentitySchema.java
+  h_eb697744b14c1b 20
+src/main/java/io/github/git13166956007/aster/security/MariaDbSessionApprovalStore.java
+  h_eb697744b14c1b 1-88
+src/main/java/io/github/git13166956007/aster/security/Principal.java
+  h_eb697744b14c1b 16-31
+src/main/java/io/github/git13166956007/aster/security/SecurityConfiguration.java
+  h_eb697744b14c1b 43,45-54,56-72
+src/main/java/io/github/git13166956007/aster/security/SessionApprovalRegistry.java
+  h_eb697744b14c1b 9-19,24-27,32-38,45-48
+src/main/java/io/github/git13166956007/aster/security/SessionApprovalStore.java
+  h_eb697744b14c1b 1-10
+src/main/java/io/github/git13166956007/aster/security/SiemAuditLogger.java
+  h_eb697744b14c1b 1-90
+src/main/java/io/github/git13166956007/aster/session/event/MariaDbSessionEventLog.java
+  h_eb697744b14c1b 245,291-296
+src/main/java/io/github/git13166956007/aster/skill/MariaDbSkillStateStore.java
+  h_eb697744b14c1b 94
+src/main/java/io/github/git13166956007/aster/todo/MariaDbTodoStore.java
+  h_eb697744b14c1b 153
+src/main/java/io/github/git13166956007/aster/tool/AskUserToolProvider.java
+  h_eb697744b14c1b 1-85
+src/main/java/io/github/git13166956007/aster/tool/GitToolProvider.java
+  h_eb697744b14c1b 42-43,46,71-72
+src/main/java/io/github/git13166956007/aster/tool/MariaDbToolProfileStore.java
+  h_eb697744b14c1b 119
+src/main/java/io/github/git13166956007/aster/tool/PatchToolProvider.java
+  h_eb697744b14c1b 50,52,56,61-62,66,69-70,73-74,76
+src/main/java/io/github/git13166956007/aster/tool/SearchToolProvider.java
+  h_eb697744b14c1b 35-37,44,52,60-62,75,83
+src/main/java/io/github/git13166956007/aster/tool/ToolOutputOffloader.java
+  h_eb697744b14c1b 1-65
+src/main/java/io/github/git13166956007/aster/tool/ToolRegistry.java
+  h_eb697744b14c1b 135,312-314,321-334
+src/main/java/io/github/git13166956007/aster/web/AsterController.java
+  h_eb697744b14c1b 112-117,161-184,282-283,291-341,728-729,735-754,1068-1070,1264,1301,1395,1519-1528,1572-1577,1634-1637,1670-1688,1704-1711,1737,1750-1753,1766-1769,1771,1783-1788,1929-1933,1935,1991-1994,2001-2007,2010,2014-2021,2054-2060,2202,2210-2220
+src/main/java/io/github/git13166956007/aster/web/AuthController.java
+  h_eb697744b14c1b 48-51,58-61,65-87,147
+src/main/java/io/github/git13166956007/aster/web/CheckpointController.java
+  h_eb697744b14c1b 12,35-39
+src/main/java/io/github/git13166956007/aster/web/DlpController.java
+  h_eb697744b14c1b 1-61
+src/main/java/io/github/git13166956007/aster/web/QuotaController.java
+  h_eb697744b14c1b 3,6,8-9,12,37,46-92
+src/main/java/io/github/git13166956007/aster/web/SkillController.java
+  h_eb697744b14c1b 194
+src/main/java/io/github/git13166956007/aster/web/WorkspaceFilesController.java
+  h_eb697744b14c1b 1-141
+src/main/java/io/github/git13166956007/aster/workspace/MariaDbWorkspaceStore.java
+  h_eb697744b14c1b 269
+src/main/java/io/github/git13166956007/aster/workspace/WorkspaceRegistry.java
+  h_eb697744b14c1b 156,294,381,496
+src/main/resources/application.yml
+  h_eb697744b14c1b 63-72,100,105-110
+src/test/java/io/github/git13166956007/aster/agent/ParallelToolExecutionTest.java
+  h_eb697744b14c1b 1-340
+src/test/java/io/github/git13166956007/aster/attachment/AwsSigV4SignerTest.java
+  h_eb697744b14c1b 1-28
+src/test/java/io/github/git13166956007/aster/checkpoint/CheckpointServiceTest.java
+  h_eb697744b14c1b 63-90
+src/test/java/io/github/git13166956007/aster/context/ConversationUserIsolationTest.java
+  h_eb697744b14c1b 1-63
+src/test/java/io/github/git13166956007/aster/context/ProjectRulesLoaderTest.java
+  h_eb697744b14c1b 1-64
+src/test/java/io/github/git13166956007/aster/hook/HookEngineTest.java
+  h_eb697744b14c1b 51-79
+src/test/java/io/github/git13166956007/aster/mcp/McpTenantIsolationTest.java
+  h_eb697744b14c1b 1-34
+src/test/java/io/github/git13166956007/aster/plan/AdaptivePlanServiceTest.java
+  h_eb697744b14c1b 292-309
+src/test/java/io/github/git13166956007/aster/quota/ScopedQuotaServiceTest.java
+  h_eb697744b14c1b 1-40
+src/test/java/io/github/git13166956007/aster/security/DlpServiceTest.java
+  h_eb697744b14c1b 1-46
+src/test/java/io/github/git13166956007/aster/security/RbacAuthorizationFilterTest.java
+  h_eb697744b14c1b 1-51
+src/test/java/io/github/git13166956007/aster/tool/AskUserToolProviderTest.java
+  h_eb697744b14c1b 1-51
+src/test/java/io/github/git13166956007/aster/tool/ToolOutputOffloaderTest.java
+  h_eb697744b14c1b 1-39
+src/test/java/io/github/git13166956007/aster/tool/WorkspaceToolSchemasTest.java
+  h_eb697744b14c1b 1-51
+src/test/java/io/github/git13166956007/aster/web/RetryControllerTest.java
+  h_eb697744b14c1b 10,18-19,26,94-137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7ebd8d1fb8aaede641003831cd860ec0bac8f484",
+  "prompts": {},
+  "humans": {
+    "h_eb697744b14c1b": {
+      "author": "sherlock <sherlock09271207@gmail.com>"
+    }
+  }
+}
