@@ -1,0 +1,150 @@
+.github/workflows/ci.yml
+  h_eb697744b14c1b 5,59
+docker/mariadb/init/001_schema.sql
+  h_eb697744b14c1b 382-473
+frontend-react/src/App.tsx
+  h_eb697744b14c1b 5,8,16,21,24,31,33,47-52,59,61,64,67-71,90-91,95,103-106,117-136,139-141,145-147,449-464,480-485
+frontend-react/src/utils/api.ts
+  h_eb697744b14c1b 1-2,5-117,366,368-370,376,378,401,499,519,537-538,545,550-551,565,568,742-806,830,859-869
+frontend-react/src/utils/auth.ts
+  h_eb697744b14c1b 1-35
+frontend-react/src/views/AgentsView.tsx
+  h_eb697744b14c1b 1-7,11-14,18,20-25,27-37,40-86,88-127,129-252
+frontend-react/src/views/AuditView.tsx
+  h_eb697744b14c1b 1-138
+frontend-react/src/views/ChatView.tsx
+  h_eb697744b14c1b 299,316,320-324,1302,1492
+frontend-react/src/views/ConversationsView.tsx
+  h_eb697744b14c1b 1,3,5,15-16,18-23,26-29,33-49,52-63,65-73,75-77,80,87,89-90,93,95-105
+frontend-react/src/views/HooksView.tsx
+  h_eb697744b14c1b 1-176
+frontend-react/src/views/MemoriesView.tsx
+  h_eb697744b14c1b 2,41,49,59,61,67-80,83,92,94,109,116-117,119-120,122,125,127,137-138,148,160-163,166,168,172,179-181
+frontend-react/src/views/ModelsView.tsx
+  h_eb697744b14c1b 25-26,58-79,193-216,293-294
+frontend-react/src/views/PluginsView.tsx
+  h_eb697744b14c1b 1-110
+frontend-react/src/views/SchedulesView.tsx
+  h_eb697744b14c1b 1-152
+frontend-react/src/views/SecurityView.tsx
+  h_eb697744b14c1b 1-239
+frontend-react/src/views/SkillsView.tsx
+  h_eb697744b14c1b 15-45,192-213
+frontend-react/src/views/TeamsView.tsx
+  h_eb697744b14c1b 1-5,8,13-21,23-31,34-88,90-203
+frontend-react/src/views/WebhooksView.tsx
+  h_eb697744b14c1b 1-144
+frontend-react/src/views/WorkspacesView.tsx
+  h_eb697744b14c1b 16,36,48,55-58,60,80,82,87-88,90-96,98,100,102,113-122,126-132,140,144-154,159
+src/main/java/io/github/git13166956007/aster/agent/AgentLoop.java
+  h_eb697744b14c1b 72-81,1143-1148
+src/main/java/io/github/git13166956007/aster/config/AsterRuntimeConfiguration.java
+  h_eb697744b14c1b 1029-1036,1043-1106
+src/main/java/io/github/git13166956007/aster/hook/HookAction.java
+  h_eb697744b14c1b 1-7
+src/main/java/io/github/git13166956007/aster/hook/HookDecision.java
+  h_eb697744b14c1b 1-13
+src/main/java/io/github/git13166956007/aster/hook/HookEngine.java
+  h_eb697744b14c1b 1-153
+src/main/java/io/github/git13166956007/aster/hook/HookEvent.java
+  h_eb697744b14c1b 1-8
+src/main/java/io/github/git13166956007/aster/hook/HookRule.java
+  h_eb697744b14c1b 1-28
+src/main/java/io/github/git13166956007/aster/hook/HookStore.java
+  h_eb697744b14c1b 1-14
+src/main/java/io/github/git13166956007/aster/hook/InMemoryHookStore.java
+  h_eb697744b14c1b 1-37
+src/main/java/io/github/git13166956007/aster/hook/MariaDbHookStore.java
+  h_eb697744b14c1b 1-147
+src/main/java/io/github/git13166956007/aster/model/ModelRouter.java
+  h_eb697744b14c1b 7,11,157,322-347
+src/main/java/io/github/git13166956007/aster/provider/anthropic/AnthropicChatModel.java
+  h_eb697744b14c1b 1-372
+src/main/java/io/github/git13166956007/aster/provider/gemini/GeminiChatModel.java
+  h_eb697744b14c1b 1-318
+src/main/java/io/github/git13166956007/aster/schedule/InMemoryScheduledJobStore.java
+  h_eb697744b14c1b 1-45
+src/main/java/io/github/git13166956007/aster/schedule/MariaDbScheduledJobStore.java
+  h_eb697744b14c1b 1-166
+src/main/java/io/github/git13166956007/aster/schedule/ScheduledJob.java
+  h_eb697744b14c1b 1-32
+src/main/java/io/github/git13166956007/aster/schedule/ScheduledJobService.java
+  h_eb697744b14c1b 1-178
+src/main/java/io/github/git13166956007/aster/schedule/ScheduledJobStore.java
+  h_eb697744b14c1b 1-16
+src/main/java/io/github/git13166956007/aster/security/AdminAuthorizationFilter.java
+  h_eb697744b14c1b 21
+src/main/java/io/github/git13166956007/aster/security/ApiKeyInfo.java
+  h_eb697744b14c1b 1-16
+src/main/java/io/github/git13166956007/aster/security/ApiKeyStore.java
+  h_eb697744b14c1b 6,15-22
+src/main/java/io/github/git13166956007/aster/security/ApiRateLimitFilter.java
+  h_eb697744b14c1b 1-40
+src/main/java/io/github/git13166956007/aster/security/InMemoryApiKeyStore.java
+  h_eb697744b14c1b 3-5,13,21-26,36-54
+src/main/java/io/github/git13166956007/aster/security/MariaDbApiKeyStore.java
+  h_eb697744b14c1b 11-13,15,118-160
+src/main/java/io/github/git13166956007/aster/security/SecurityConfiguration.java
+  h_eb697744b14c1b 131-144
+src/main/java/io/github/git13166956007/aster/security/SessionApprovalRegistry.java
+  h_eb697744b14c1b 1-30
+src/main/java/io/github/git13166956007/aster/team/InMemoryTeamStore.java
+  h_eb697744b14c1b 1-98
+src/main/java/io/github/git13166956007/aster/team/MariaDbTeamStore.java
+  h_eb697744b14c1b 1-356
+src/main/java/io/github/git13166956007/aster/team/TeamManager.java
+  h_eb697744b14c1b 3,13-14,17,21-28,36,41-42,44-45,50,54-65,71-81,87-88,91,93-96,101,104,108,110-121,127-129,131,137-138,141-144
+src/main/java/io/github/git13166956007/aster/team/TeamStore.java
+  h_eb697744b14c1b 1-25
+src/main/java/io/github/git13166956007/aster/team/TeamTaskBoard.java
+  h_eb697744b14c1b 8,18,22-25,28-33,46,69,87,102,151,154-157
+src/main/java/io/github/git13166956007/aster/tool/ToolRegistry.java
+  h_eb697744b14c1b 11-13,20-24,283-290,294
+src/main/java/io/github/git13166956007/aster/web/AsterController.java
+  h_eb697744b14c1b 226-247,1644-1646,1680-1682,2531-2557,2559-2563,2594-2600
+src/main/java/io/github/git13166956007/aster/web/AuthController.java
+  h_eb697744b14c1b 1-129
+src/main/java/io/github/git13166956007/aster/web/HookController.java
+  h_eb697744b14c1b 1-107
+src/main/java/io/github/git13166956007/aster/web/ScheduleController.java
+  h_eb697744b14c1b 1-73
+src/main/java/io/github/git13166956007/aster/web/WebhookController.java
+  h_eb697744b14c1b 1-90
+src/main/java/io/github/git13166956007/aster/webhook/InMemoryWebhookStore.java
+  h_eb697744b14c1b 1-38
+src/main/java/io/github/git13166956007/aster/webhook/MariaDbWebhookStore.java
+  h_eb697744b14c1b 1-140
+src/main/java/io/github/git13166956007/aster/webhook/WebhookDispatcher.java
+  h_eb697744b14c1b 3-5,15,17,27-28,34-39,49-70,73-77,85-110,112-126,128-134,142,145
+src/main/java/io/github/git13166956007/aster/webhook/WebhookStore.java
+  h_eb697744b14c1b 1-14
+src/main/java/io/github/git13166956007/aster/webhook/WebhookSubscription.java
+  h_eb697744b14c1b 4,9,11-17,20-24
+src/main/resources/application.yml
+  h_eb697744b14c1b 67-70
+src/test/java/io/github/git13166956007/aster/hook/HookEngineTest.java
+  h_eb697744b14c1b 1-51
+src/test/java/io/github/git13166956007/aster/model/AnthropicAndGeminiProviderTest.java
+  h_eb697744b14c1b 1-158
+src/test/java/io/github/git13166956007/aster/schedule/ScheduledJobServiceTest.java
+  h_eb697744b14c1b 1-39
+src/test/java/io/github/git13166956007/aster/security/ApiRateLimitFilterTest.java
+  h_eb697744b14c1b 1-53
+src/test/java/io/github/git13166956007/aster/team/TeamManagerTest.java
+  h_eb697744b14c1b 5,8,12-16,44-66
+src/test/java/io/github/git13166956007/aster/web/AuthControllerTest.java
+  h_eb697744b14c1b 1-67
+src/test/java/io/github/git13166956007/aster/webhook/WebhookDispatcherTest.java
+  h_eb697744b14c1b 1-58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a8da5589c86c10105062e00afb1655cbd19bfb45",
+  "prompts": {},
+  "humans": {
+    "h_eb697744b14c1b": {
+      "author": "sherlock <sherlock09271207@gmail.com>"
+    }
+  }
+}
