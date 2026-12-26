@@ -1026,12 +1026,82 @@ public class AsterRuntimeConfiguration {
     }
 
     @Bean
-    public TeamManager teamManager() {
-        return new TeamManager();
+    public TeamManager teamManager(Environment environment, ObjectMapper objectMapper) {
+        boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.persistence.enabled", "false"));
+        if (!enabled) return new TeamManager();
+        return new TeamManager(new io.github.git13166956007.aster.team.MariaDbTeamStore(
+                environment.getProperty("aster.persistence.jdbc-url"),
+                environment.getProperty("aster.persistence.username"),
+                environment.getProperty("aster.persistence.password"),
+                objectMapper));
     }
 
     @Bean
     public RuntimeServices runtimeServices(AsterRuntime runtime) {
         return new RuntimeServices(runtime);
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.hook.HookStore hookStore(Environment environment) {
+        boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.persistence.enabled", "false"));
+        if (!enabled) return new io.github.git13166956007.aster.hook.InMemoryHookStore();
+        return new io.github.git13166956007.aster.hook.MariaDbHookStore(
+                environment.getProperty("aster.persistence.jdbc-url"),
+                environment.getProperty("aster.persistence.username"),
+                environment.getProperty("aster.persistence.password"));
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.hook.HookEngine hookEngine(
+            io.github.git13166956007.aster.hook.HookStore hookStore,
+            AuditLogger auditLogger,
+            ToolRegistry toolRegistry,
+            Environment environment) {
+        boolean allowPrivate = Boolean.parseBoolean(
+                environment.getProperty("aster.hooks.allow-private-webhooks", "false"));
+        io.github.git13166956007.aster.hook.HookEngine engine =
+                new io.github.git13166956007.aster.hook.HookEngine(hookStore, auditLogger, allowPrivate);
+        toolRegistry.setHookEngine(engine);
+        return engine;
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.webhook.WebhookStore webhookStore(Environment environment) {
+        boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.persistence.enabled", "false"));
+        if (!enabled) return new io.github.git13166956007.aster.webhook.InMemoryWebhookStore();
+        return new io.github.git13166956007.aster.webhook.MariaDbWebhookStore(
+                environment.getProperty("aster.persistence.jdbc-url"),
+                environment.getProperty("aster.persistence.username"),
+                environment.getProperty("aster.persistence.password"));
+    }
+
+    @Bean(destroyMethod = "close")
+    public io.github.git13166956007.aster.webhook.WebhookDispatcher webhookDispatcher(
+            io.github.git13166956007.aster.webhook.WebhookStore webhookStore,
+            Environment environment) {
+        boolean allowPrivate = Boolean.parseBoolean(
+                environment.getProperty("aster.webhooks.allow-private-endpoints", "false"));
+        return new io.github.git13166956007.aster.webhook.WebhookDispatcher(webhookStore, allowPrivate);
+    }
+
+    @Bean
+    public io.github.git13166956007.aster.schedule.ScheduledJobStore scheduledJobStore(Environment environment) {
+        boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.persistence.enabled", "false"));
+        if (!enabled) return new io.github.git13166956007.aster.schedule.InMemoryScheduledJobStore();
+        return new io.github.git13166956007.aster.schedule.MariaDbScheduledJobStore(
+                environment.getProperty("aster.persistence.jdbc-url"),
+                environment.getProperty("aster.persistence.username"),
+                environment.getProperty("aster.persistence.password"));
+    }
+
+    @Bean(destroyMethod = "close")
+    public io.github.git13166956007.aster.schedule.ScheduledJobService scheduledJobService(
+            io.github.git13166956007.aster.schedule.ScheduledJobStore store,
+            AgentLoop agentLoop,
+            io.github.git13166956007.aster.webhook.WebhookDispatcher webhookDispatcher,
+            Environment environment) {
+        boolean enabled = Boolean.parseBoolean(environment.getProperty("aster.scheduler.enabled", "true"));
+        return new io.github.git13166956007.aster.schedule.ScheduledJobService(
+                store, agentLoop, webhookDispatcher, enabled);
     }
 }

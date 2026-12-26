@@ -22,6 +22,8 @@ const PROVIDER_DEFAULTS: Record<string, string> = {
   deepseek: "https://api.deepseek.com",
   openai: "https://api.openai.com/v1",
   xai: "https://api.x.ai/v1",
+  anthropic: "https://api.anthropic.com/v1",
+  gemini: "https://generativelanguage.googleapis.com/v1beta",
 };
 
 const emptyForm = {
@@ -51,6 +53,28 @@ const xaiPreset = {
   supportsTools: true,
   supportsStreaming: true,
   supportsVision: false,
+};
+
+const anthropicPreset = {
+  ...emptyForm,
+  name: "Claude (Anthropic)",
+  provider: "anthropic",
+  baseUrl: PROVIDER_DEFAULTS.anthropic,
+  model: "",
+  supportsTools: true,
+  supportsStreaming: true,
+  supportsVision: true,
+};
+
+const geminiPreset = {
+  ...emptyForm,
+  name: "Gemini (Google)",
+  provider: "gemini",
+  baseUrl: PROVIDER_DEFAULTS.gemini,
+  model: "",
+  supportsTools: true,
+  supportsStreaming: true,
+  supportsVision: true,
 };
 
 export default function ModelsView() {
@@ -167,6 +191,30 @@ export default function ModelsView() {
               Grok (xAI) Preset
             </Button>
             <Button
+              variant="outline"
+              onClick={() => {
+                setForm(anthropicPreset);
+                setEditingId(null);
+                setError("");
+                setShowForm(true);
+              }}
+            >
+              <Plus />
+              Claude 预设
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setForm(geminiPreset);
+                setEditingId(null);
+                setError("");
+                setShowForm(true);
+              }}
+            >
+              <Plus />
+              Gemini 预设
+            </Button>
+            <Button
               onClick={() => {
                 setForm(emptyForm);
                 setEditingId(null);
@@ -242,6 +290,8 @@ export default function ModelsView() {
                 <SelectItem value="deepseek">DeepSeek</SelectItem>
                 <SelectItem value="openai">OpenAI</SelectItem>
                 <SelectItem value="xai">Grok (xAI)</SelectItem>
+                <SelectItem value="anthropic">Claude (Anthropic)</SelectItem>
+                <SelectItem value="gemini">Gemini (Google)</SelectItem>
                 <SelectItem value="openai_compatible">OpenAI Compatible</SelectItem>
               </SelectContent>
             </Select>

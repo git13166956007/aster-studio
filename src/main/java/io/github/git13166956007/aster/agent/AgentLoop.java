@@ -69,6 +69,16 @@ public final class AgentLoop implements AutoCloseable {
     private final ThreadLocal<String> fixedWorkspace = new ThreadLocal<String>();
     private volatile java.util.function.Function<ServiceKey<?>, PluginLease> serviceLeaser;
     private volatile RunMetrics metrics;
+    private final io.github.git13166956007.aster.security.SessionApprovalRegistry sessionApprovals =
+            new io.github.git13166956007.aster.security.SessionApprovalRegistry();
+
+    public void grantSessionApproval(String tenantId, String conversationId, String toolName) {
+        sessionApprovals.grant(tenantId, conversationId, toolName);
+    }
+
+    public boolean isSessionApproved(String tenantId, String conversationId, String toolName) {
+        return sessionApprovals.isGranted(tenantId, conversationId, toolName);
+    }
 
     public AgentLoop(Scope runtimeScope, int maxTurns) {
         this(runtimeScope, maxTurns, null);
@@ -1130,8 +1140,12 @@ public final class AgentLoop implements AutoCloseable {
             throw new IllegalStateException("planning mode only allows read-only inspection tools: " + call.name());
         }
         boolean fullAccess = options.approvalMode() == ApprovalMode.FULL_ACCESS;
-        if (!fullAccess && toolApprovalRequired(call, options)) throw new ToolApprovalRequiredException(call.name());
-        checkToolPermission(call, options, runId, fullAccess);
+        String conversationId = "conversation".equals(options.memoryNamespace()) ? options.memorySubjectKey() : null;
+        boolean sessionApproved = sessionApprovals.isGranted(
+                io.github.git13166956007.aster.security.TenantContext.get(), conversationId, call.name());
+        boolean approved = fullAccess || sessionApproved;
+        if (!approved && toolApprovalRequired(call, options)) throw new ToolApprovalRequiredException(call.name());
+        checkToolPermission(call, options, runId, approved);
         if (!DELEGATE_TOOL.equals(call.name())) {
             toolRegistry().validateArguments(call.name(), call.arguments(), options.allowedToolNames());
             return runWithBudget(() -> executeRegisteredTool(call.name(), call.arguments(),

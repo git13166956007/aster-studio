@@ -8,12 +8,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Locale;
+import io.github.git13166956007.aster.hook.HookDecision;
+import io.github.git13166956007.aster.hook.HookEngine;
+import io.github.git13166956007.aster.hook.HookEvent;
 import io.github.git13166956007.aster.security.SecurityContext;
 
 public final class ToolRegistry {
     private final Map<String, RegisteredTool> tools = new LinkedHashMap<String, RegisteredTool>();
     private final ToolProfileStore profiles;
     private final ToolExecutionListener listener;
+    private volatile HookEngine hookEngine;
+
+    public void setHookEngine(HookEngine hookEngine) {
+        this.hookEngine = hookEngine;
+    }
 
     public ToolRegistry() {
         this(null, null);
@@ -272,9 +280,18 @@ public final class ToolRegistry {
             definition = tool.definition;
         }
         ToolSchemaValidator.validate(definition.parameters(), arguments);
+        HookEngine hooks = this.hookEngine;
+        if (hooks != null) {
+            HookDecision pre = hooks.evaluate(HookEvent.PRE_TOOL_USE, name, arguments);
+            if (pre.blocked()) {
+                notifyDenied(name, arguments, pre.reason());
+                throw new SecurityException(pre.reason());
+            }
+        }
         // Tool code is external work. Do not hold the registry lock while it runs.
         try {
             String result = handler.execute(arguments);
+            if (hooks != null) hooks.evaluate(HookEvent.POST_TOOL_USE, name, arguments);
             notifyAllowed(name, arguments);
             return result;
         } catch (Exception exception) {

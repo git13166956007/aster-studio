@@ -8,7 +8,11 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import tools.jackson.databind.JsonNode;
@@ -108,6 +112,49 @@ public final class MariaDbApiKeyStore implements ApiKeyStore {
             return !rows.next();
         } catch (SQLException exception) {
             return false;
+        }
+    }
+
+    @Override
+    public List<ApiKeyInfo> listByTenant(String tenantId) {
+        List<ApiKeyInfo> result = new ArrayList<>();
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT key_hash, user_id, tenant_id, roles_json, enabled, created_at, updated_at "
+                             + "FROM aster_api_key WHERE tenant_id=? ORDER BY created_at DESC")) {
+            statement.setString(1, tenantId);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    String hash = rows.getString("key_hash");
+                    Timestamp created = rows.getTimestamp("created_at");
+                    Timestamp updated = rows.getTimestamp("updated_at");
+                    result.add(new ApiKeyInfo(
+                            hash,
+                            hash.length() > 12 ? hash.substring(0, 12) + "..." : hash,
+                            rows.getString("user_id"),
+                            rows.getString("tenant_id"),
+                            parseRoles(rows.getString("roles_json")),
+                            rows.getBoolean("enabled"),
+                            created == null ? Instant.now() : created.toInstant(),
+                            updated == null ? Instant.now() : updated.toInstant()));
+                }
+            }
+            return List.copyOf(result);
+        } catch (SQLException exception) {
+            throw new IllegalStateException("failed to list API keys", exception);
+        }
+    }
+
+    @Override
+    public boolean revokeByHash(String tenantId, String keyHash) {
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE aster_api_key SET enabled=FALSE WHERE tenant_id=? AND key_hash=?")) {
+            statement.setString(1, tenantId);
+            statement.setString(2, keyHash);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException exception) {
+            throw new IllegalStateException("failed to revoke API key", exception);
         }
     }
 

@@ -223,6 +223,28 @@ public final class AsterController {
         return runMetrics.snapshot();
     }
 
+    @GetMapping(value = "/metrics/prometheus", produces = "text/plain; version=0.0.4; charset=utf-8")
+    public String prometheusMetrics() {
+        Map<String, Object> snap = runMetrics.snapshot();
+        StringBuilder sb = new StringBuilder();
+        appendCounter(sb, "aster_runs_total", "Total agent runs started", snap.get("totalRuns"));
+        appendCounter(sb, "aster_runs_active", "Currently active agent runs", snap.get("activeRuns"));
+        appendCounter(sb, "aster_runs_completed_total", "Completed agent runs", snap.get("completedRuns"));
+        appendCounter(sb, "aster_runs_failed_total", "Failed agent runs", snap.get("failedRuns"));
+        appendCounter(sb, "aster_runs_cancelled_total", "Cancelled agent runs", snap.get("cancelledRuns"));
+        appendCounter(sb, "aster_model_calls_total", "Total model calls", snap.get("totalModelCalls"));
+        appendCounter(sb, "aster_tool_calls_total", "Total tool calls", snap.get("totalToolCalls"));
+        appendCounter(sb, "aster_prompt_tokens_total", "Total prompt tokens", snap.get("totalPromptTokens"));
+        appendCounter(sb, "aster_completion_tokens_total", "Total completion tokens", snap.get("totalCompletionTokens"));
+        return sb.toString();
+    }
+
+    private static void appendCounter(StringBuilder sb, String name, String help, Object value) {
+        sb.append("# HELP ").append(name).append(' ').append(help).append('\n');
+        sb.append("# TYPE ").append(name).append(" gauge\n");
+        sb.append(name).append(' ').append(value == null ? 0 : value).append('\n');
+    }
+
     @GetMapping("/audit")
     public java.util.List<io.github.git13166956007.aster.security.AuditEvent> audit() {
         io.github.git13166956007.aster.security.Principal principal =
@@ -1619,6 +1641,9 @@ public final class AsterController {
         if (run.status() != io.github.git13166956007.aster.run.RunStatus.WAITING_APPROVAL) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "run is not awaiting approval: " + id);
         }
+        if (Boolean.TRUE.equals(request.approved())) {
+            applyApprovalScope(run, request.scope(), id);
+        }
         try {
             AgentRunResult result = run.planId() == null
                     ? agentLoop.resumeApproval(id, request.approved(), request.apiKey())
@@ -1652,6 +1677,9 @@ public final class AsterController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "run is not awaiting approval: " + id);
         }
 
+        if (Boolean.TRUE.equals(request.approved())) {
+            applyApprovalScope(run, request.scope(), id);
+        }
         SseEmitter emitter = new SseEmitter(0L);
         emitter.onTimeout(emitter::complete);
         io.github.git13166956007.aster.security.Principal principal =
@@ -2500,9 +2528,39 @@ public final class AsterController {
                                  io.github.git13166956007.aster.agent.PendingToolApproval pendingApproval) {
     }
 
-    public record ApprovalRequest(Boolean approved, String apiKey) {
+    private void applyApprovalScope(Run run, String scope, String runId) {
+        if (scope == null || scope.isBlank() || "once".equalsIgnoreCase(scope)) return;
+        io.github.git13166956007.aster.agent.PendingToolApproval pending;
+        try {
+            pending = agentLoop.pendingApproval(runId);
+        } catch (Exception ignored) {
+            return;
+        }
+        if (pending == null || pending.toolName() == null) return;
+        if ("session".equalsIgnoreCase(scope) && run.conversationId() != null) {
+            agentLoop.grantSessionApproval(
+                    io.github.git13166956007.aster.security.TenantContext.get(),
+                    run.conversationId(),
+                    pending.toolName());
+            auditLogger.logAllowed(SecurityContext.get(), "TOOL_APPROVAL_SESSION", "tool", pending.toolName(),
+                    "conversationId=" + run.conversationId());
+        } else if ("always".equalsIgnoreCase(scope)) {
+            io.github.git13166956007.aster.security.Principal principal = SecurityContext.get();
+            if (principal == null || principal.hasRole("admin")) {
+                toolRegistry.setApprovalRequired(pending.toolName(), false);
+                auditLogger.logAllowed(principal, "TOOL_APPROVAL_ALWAYS", "tool", pending.toolName(),
+                        "approval requirement disabled");
+            }
+        }
+    }
+
+    public record ApprovalRequest(Boolean approved, String apiKey, String scope) {
         public ApprovalRequest(Boolean approved) {
-            this(approved, null);
+            this(approved, null, "once");
+        }
+
+        public ApprovalRequest(Boolean approved, String apiKey) {
+            this(approved, apiKey, "once");
         }
     }
 
@@ -2531,6 +2589,13 @@ public final class AsterController {
     @GetMapping("/teams/{teamId}")
     public Map<String, Object> teamStatus(@PathVariable String teamId) {
         return teamManager.status(teamId);
+    }
+
+    @DeleteMapping("/teams/{teamId}")
+    public void deleteTeam(@PathVariable String teamId) {
+        if (!teamManager.deleteTeam(teamId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown team: " + teamId);
+        }
     }
 
     @PostMapping("/teams/{teamId}/tasks")

@@ -1,4 +1,119 @@
+import { authHeaders, notifyAuthRequired } from "@/utils/auth";
+
 export type Json = Record<string, any>;
+
+export type AuthMe = {
+  authenticated: boolean;
+  userId: string;
+  tenantId: string;
+  roles: string[];
+};
+
+export type ApiKeyRecord = {
+  keyHash: string;
+  keyPreview: string;
+  userId: string;
+  tenantId: string;
+  roles: string[];
+  enabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type AuditEventRecord = {
+  id?: string | number;
+  timestamp?: string;
+  createdAt?: string;
+  userId?: string;
+  tenantId?: string;
+  action?: string;
+  resourceType?: string;
+  resourceId?: string;
+  outcome?: string;
+  detail?: string;
+};
+
+export type PluginDetail = {
+  id: string;
+  version?: string;
+  description?: string;
+  dynamic?: boolean;
+  dependencies?: string[];
+};
+
+export type SubAgentSummary = {
+  id: string;
+  name: string;
+  mode?: string;
+  modelId?: string | null;
+  systemPrompt?: string;
+  enabled?: boolean;
+  capabilityTags?: string[];
+  maxTurns?: number;
+  priority?: number;
+};
+
+export type TeamTaskSummary = {
+  id: string;
+  teamId: string;
+  title: string;
+  description?: string;
+  assignedTo?: string | null;
+  status: string;
+  priority: number;
+  dependsOnTaskId?: string | null;
+  resultText?: string | null;
+};
+
+export type TeamMessageRecord = {
+  id: string;
+  from: string;
+  to: string;
+  subject: string;
+  content: string;
+  sentAt: string;
+};
+
+export type WebhookRecord = {
+  id: string;
+  url: string;
+  eventFilter: string;
+  channel: string;
+  enabled: boolean;
+  maxRetries: number;
+  secretConfigured?: boolean;
+};
+
+export type ScheduledJobRecord = {
+  id: string;
+  name: string;
+  prompt: string;
+  cronExpression: string;
+  mode: string;
+  enabled: boolean;
+  lastRunAt?: string | null;
+  lastRunId?: string | null;
+  lastStatus?: string | null;
+};
+
+export type HookRuleRecord = {
+  id: string;
+  name: string;
+  event: string;
+  toolPattern: string;
+  argumentPattern?: string | null;
+  action: string;
+  targetUrl?: string | null;
+  message?: string | null;
+  enabled: boolean;
+};
+
+export type ConversationSearchItem = {
+  conversationId: string;
+  title?: string;
+  snippet?: string;
+  eventId?: string;
+};
 
 export class StreamInterruptedError extends Error {
   constructor() { super("连接中断，正在恢复运行进度"); this.name = "StreamInterruptedError"; }
@@ -248,14 +363,19 @@ export type AgentSummary = {
   id: string;
   name: string;
   mode?: string;
+  modelId?: string | null;
   systemPrompt?: string;
+  maxTurns?: number;
+  enabled?: boolean;
+  active?: boolean;
 };
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     ...options,
+    headers: { "Content-Type": "application/json", ...authHeaders(), ...(options.headers || {}) },
   });
+  if (response.status === 401) notifyAuthRequired();
   if (!response.ok) {
     const text = await response.text().catch(() => "");
     let message = text || `HTTP ${response.status}`;
@@ -278,6 +398,7 @@ async function consumeEventStream(
   onEvent: (event: string, data: any) => void,
   idleTimeoutMs = 0,
 ): Promise<boolean> {
+  if (response.status === 401) notifyAuthRequired();
   if (!response.ok || !response.body) {
     const text = await response.text().catch(() => "");
     let message = text || `HTTP ${response.status}`;
@@ -375,7 +496,7 @@ export const api = {
     let response: Response;
     try { response = await fetch("/api/v1/chat/stream", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...authHeaders() },
       body: JSON.stringify({ message, ...options }),
       signal,
     }); } catch (error) {
@@ -395,7 +516,7 @@ export const api = {
       try {
         let response: Response;
         try { response = await fetch(path, {
-          method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+          method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...authHeaders() },
           body: JSON.stringify(options), signal,
         }); } catch (error) {
           if ((error as { name?: string })?.name === "AbortError") throw error;
@@ -413,20 +534,21 @@ export const api = {
       }
     }
   },
-  approveRun: (id: string, approved: boolean, apiKey?: string) =>
-    request<ChatResponse>(`/api/v1/runs/${id}/approval`, jsonBody({ approved, apiKey })),
+  approveRun: (id: string, approved: boolean, apiKey?: string, scope?: "once" | "session" | "always") =>
+    request<ChatResponse>(`/api/v1/runs/${id}/approval`, jsonBody({ approved, apiKey, scope: scope || "once" })),
   approveRunStream: async (
     id: string,
     approved: boolean,
     apiKey: string | undefined,
     onEvent: (event: string, data: any) => void,
     signal?: AbortSignal,
+    scope?: "once" | "session" | "always",
   ) => {
     let response: Response;
     try { response = await fetch(`/api/v1/runs/${id}/approval/stream`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-      body: JSON.stringify({ approved, apiKey }),
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...authHeaders() },
+      body: JSON.stringify({ approved, apiKey, scope: scope || "once" }),
       signal,
     }); } catch (error) {
       if ((error as { name?: string })?.name === "AbortError") throw error;
@@ -440,8 +562,10 @@ export const api = {
     form.append("file", file);
     const response = await fetch(`/api/v1/conversations/${conversationId}/attachments`, {
       method: "POST",
+      headers: { ...authHeaders() },
       body: form,
     });
+    if (response.status === 401) notifyAuthRequired();
     if (!response.ok) {
       const text = await response.text().catch(() => "");
       let message = text || `HTTP ${response.status}`;
@@ -615,6 +739,71 @@ export const api = {
     }),
   workspaceUsage: () => request<Record<string, number>>("/api/v1/workspaces/usage"),
   teams: () => request<TeamSummary[]>("/api/v1/teams"),
+  createTeam: (body: Json) => request<TeamSummary>("/api/v1/teams", jsonBody(body)),
+  deleteTeam: (teamId: string) => request<unknown>(`/api/v1/teams/${encodeURIComponent(teamId)}`, { method: "DELETE" }),
+  teamTasks: (teamId: string) => request<TeamTaskSummary[]>(`/api/v1/teams/${encodeURIComponent(teamId)}/tasks`),
+  createTeamTask: (teamId: string, body: Json) =>
+    request<TeamTaskSummary>(`/api/v1/teams/${encodeURIComponent(teamId)}/tasks`, jsonBody(body)),
+  claimTeamTask: (teamId: string, memberId: string) =>
+    request<{ task: TeamTaskSummary; claimed: boolean }>(`/api/v1/teams/${encodeURIComponent(teamId)}/tasks/claim`, jsonBody({ memberId })),
+  completeTeamTask: (teamId: string, taskId: string, result: string) =>
+    request<TeamTaskSummary>(`/api/v1/teams/${encodeURIComponent(teamId)}/tasks/${encodeURIComponent(taskId)}/complete`, jsonBody({ result })),
+  failTeamTask: (teamId: string, taskId: string, reason: string) =>
+    request<TeamTaskSummary>(`/api/v1/teams/${encodeURIComponent(teamId)}/tasks/${encodeURIComponent(taskId)}/fail`, jsonBody({ reason })),
+  sendTeamMessage: (teamId: string, body: Json) =>
+    request<unknown>(`/api/v1/teams/${encodeURIComponent(teamId)}/messages`, jsonBody(body)),
+  drainTeamMessages: (teamId: string, profileId: string, max = 20) =>
+    request<TeamMessageRecord[]>(`/api/v1/teams/${encodeURIComponent(teamId)}/messages/drain`, jsonBody({ profileId, max: String(max) })),
+
+  authMe: () => request<AuthMe>("/api/v1/auth/me"),
+  apiKeys: () => request<ApiKeyRecord[]>("/api/v1/auth/api-keys"),
+  createApiKey: (userId: string, roles: string[]) =>
+    request<{ apiKey: string; keyHash: string; keyPreview: string; userId: string; tenantId: string; roles: string[] }>(
+      "/api/v1/auth/api-keys", jsonBody({ userId, roles })),
+  revokeApiKey: (keyHash: string) =>
+    request<unknown>(`/api/v1/auth/api-keys/${encodeURIComponent(keyHash)}`, { method: "DELETE" }),
+
+  auditEvents: () => request<AuditEventRecord[]>("/api/v1/audit"),
+
+  hooks: () => request<HookRuleRecord[]>("/api/v1/hooks"),
+  createHook: (body: Json) => request<HookRuleRecord>("/api/v1/hooks", jsonBody(body)),
+  updateHook: (id: string, body: Json) =>
+    request<HookRuleRecord>(`/api/v1/hooks/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteHook: (id: string) =>
+    request<unknown>(`/api/v1/hooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  webhooks: () => request<WebhookRecord[]>("/api/v1/webhooks"),
+  createWebhook: (body: Json) => request<WebhookRecord>("/api/v1/webhooks", jsonBody(body)),
+  deleteWebhook: (id: string) =>
+    request<unknown>(`/api/v1/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testWebhook: (id: string) =>
+    request<unknown>(`/api/v1/webhooks/${encodeURIComponent(id)}/test`, { method: "POST" }),
+
+  schedules: () => request<ScheduledJobRecord[]>("/api/v1/schedules"),
+  createSchedule: (body: Json) => request<ScheduledJobRecord>("/api/v1/schedules", jsonBody(body)),
+  updateSchedule: (id: string, body: Json) =>
+    request<ScheduledJobRecord>(`/api/v1/schedules/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteSchedule: (id: string) =>
+    request<unknown>(`/api/v1/schedules/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  runScheduleNow: (id: string) =>
+    request<ScheduledJobRecord>(`/api/v1/schedules/${encodeURIComponent(id)}/run`, { method: "POST" }),
+
+  pluginDetails: () => request<PluginDetail[]>("/api/v1/plugins/details"),
+  loadPlugins: () => request<string[]>("/api/v1/plugins/load", { method: "POST" }),
+  reloadPlugins: () => request<string[]>("/api/v1/plugins/reload", { method: "POST" }),
+  unloadPlugins: () => request<string[]>("/api/v1/plugins/unload", { method: "POST" }),
+
+  renameConversation: (id: string, title: string) =>
+    request<ConversationSummary>(`/api/v1/conversations/${encodeURIComponent(id)}`, {
+      method: "PATCH", body: JSON.stringify({ title }),
+    }),
+  forkConversation: (id: string, title?: string) =>
+    request<{ conversationId: string; sourceConversationId: string }>(
+      `/api/v1/conversations/${encodeURIComponent(id)}/fork`, jsonBody({ title: title || null })),
+  searchConversations: (query: string, limit = 20) =>
+    request<ConversationSearchItem[]>(`/api/v1/conversations/search?query=${encodeURIComponent(query)}&limit=${limit}`),
+  reindexWorkspaceMemory: (workspaceId: string) =>
+    request<unknown>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/memory/reindex`, { method: "POST" }),
   runs: (conversationId?: string) => request<RunSummary[]>(
     conversationId ? `/api/v1/runs?conversationId=${encodeURIComponent(conversationId)}` : "/api/v1/runs",
   ),
@@ -638,7 +827,7 @@ export const api = {
       await consumeEventStreamWithRetry(
         () => `${base}?after=${cursor()}`,
         {
-          headers: { Accept: "text/event-stream" },
+          headers: { Accept: "text/event-stream", ...authHeaders() },
           signal,
         },
         (event, data) => {
@@ -667,4 +856,15 @@ export const api = {
   cancelPlan: (id: string) => request<PlanSummary>(`/api/v1/plans/${id}/cancel`, { method: "POST" }),
   editPlan: (id: string, body: Json) => request<PlanSummary>(`/api/v1/plans/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   agents: () => request<AgentSummary[]>("/api/v1/agents"),
+  createAgent: (body: Json) => request<AgentSummary>("/api/v1/agents", jsonBody(body)),
+  updateAgent: (id: string, body: Json) =>
+    request<AgentSummary>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  activateAgent: (id: string) =>
+    request<AgentSummary>(`/api/v1/agents/${encodeURIComponent(id)}/activate`, { method: "POST" }),
+  deleteAgent: (id: string) =>
+    request<unknown>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  subAgents: () => request<SubAgentSummary[]>("/api/v1/sub-agents"),
+  createSubAgent: (body: Json) => request<SubAgentSummary>("/api/v1/sub-agents", jsonBody(body)),
+  deleteSubAgent: (id: string) =>
+    request<unknown>(`/api/v1/sub-agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };

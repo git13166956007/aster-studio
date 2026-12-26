@@ -4,9 +4,11 @@ import io.github.git13166956007.aster.agent.ChatMessage;
 import io.github.git13166956007.aster.agent.ChatModel;
 import io.github.git13166956007.aster.agent.ModelResponse;
 import io.github.git13166956007.aster.agent.ModelStreamListener;
+import io.github.git13166956007.aster.provider.anthropic.AnthropicChatModel;
 import io.github.git13166956007.aster.provider.deepseek.DeepSeekChatModel;
 import io.github.git13166956007.aster.provider.deepseek.ModelConfigurationException;
 import io.github.git13166956007.aster.provider.deepseek.ModelQuotaException;
+import io.github.git13166956007.aster.provider.gemini.GeminiChatModel;
 import io.github.git13166956007.aster.provider.openai.OpenAiCompatibleChatModel;
 import java.io.IOException;
 import java.net.http.HttpTimeoutException;
@@ -152,7 +154,7 @@ public final class ModelRouter implements ChatModel {
             for (var file : message.attachments()) {
                 if (file.image()) {
                     if (!profile.supportsVision()) throw new ModelConfigurationException("当前模型未启用图片识别，请切换到支持视觉的模型");
-                    if (!java.util.Set.of("deepseek", "openai", "openai_compatible", "xai").contains(profile.provider()))
+                    if (!java.util.Set.of("deepseek", "openai", "openai_compatible", "xai", "anthropic", "gemini").contains(profile.provider()))
                         throw new ModelConfigurationException("当前模型提供商尚不支持图片附件");
                     images.add(attachments.dataUrl(file));
                 } else {
@@ -315,6 +317,32 @@ public final class ModelRouter implements ChatModel {
             public List<ModelCatalogEntry> listModels(ModelProfileData profile, String requestApiKey,
                                                       ObjectMapper mapper) throws Exception {
                 return openAiClient(profile, mapper).listModels(requestApiKey);
+            }
+        });
+        registry.registerProvider(new ModelProvider() {
+            @Override
+            public String id() {
+                return "anthropic";
+            }
+
+            @Override
+            public ChatModel create(ModelProfileData profile, ObjectMapper mapper) {
+                return new AnthropicChatModel(mapper, profile.baseUrl(), profile.apiKey(), profile.model(),
+                        profile.proxyHost(), profile.proxyPort(), profile.temperature(), profile.topP(),
+                        profile.maxTokens(), profile.timeoutSeconds(), profile.requestOptionsJson());
+            }
+        });
+        registry.registerProvider(new ModelProvider() {
+            @Override
+            public String id() {
+                return "gemini";
+            }
+
+            @Override
+            public ChatModel create(ModelProfileData profile, ObjectMapper mapper) {
+                return new GeminiChatModel(mapper, profile.baseUrl(), profile.apiKey(), profile.model(),
+                        profile.proxyHost(), profile.proxyPort(), profile.temperature(), profile.topP(),
+                        profile.maxTokens(), profile.timeoutSeconds());
             }
         });
     }

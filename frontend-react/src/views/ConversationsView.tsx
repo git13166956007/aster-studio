@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Trash2 } from "lucide-react";
+import { GitFork, Minimize2, Pencil, Search, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { PageEmpty } from "@/components/PageEmpty";
 import { PageHeader } from "@/components/PageHeader";
 import { ResourceGrid } from "@/components/ResourceGrid";
@@ -11,40 +12,97 @@ export default function ConversationsView() {
   const navigate = useNavigate();
   const [items, setItems] = useState<ConversationSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState("");
+  const [message, setMessage] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setItems(await api.conversations());
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    api.conversations().then(setItems).catch(() => {}).finally(() => setLoading(false));
-  }, []);
+    void load();
+  }, [load]);
 
   async function remove(id: string) {
     await api.deleteConversation(id);
     setItems((current) => current.filter((item) => item.id !== id));
+    window.dispatchEvent(new Event("aster:conversation-updated"));
   }
 
+  async function rename(item: ConversationSummary) {
+    const next = window.prompt("输入新的会话标题：", item.title || "");
+    if (!next || !next.trim() || next.trim() === item.title) return;
+    await api.renameConversation(item.id, next.trim());
+    setMessage("会话已重命名");
+    await load();
+    window.dispatchEvent(new Event("aster:conversation-updated"));
+  }
+
+  async function fork(item: ConversationSummary) {
+    const res = await api.forkConversation(item.id, `${item.title || "新会话"}（分支）`);
+    setMessage("已分叉创建新会话");
+    await load();
+    navigate(`/?conversationId=${encodeURIComponent(res.conversationId)}`);
+  }
+
+  async function compact(item: ConversationSummary) {
+    const res = await api.compactConversation(item.id, "");
+    setMessage(res.compacted
+      ? `上下文已压缩：${res.beforeEstimatedTokens} → ${res.estimatedTokens} tokens`
+      : "当前上下文无需压缩");
+  }
+
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? items.filter((item) => `${item.title || ""} ${item.id}`.toLowerCase().includes(q))
+    : items;
+
   return (
-    <div className="p-6">
-      <PageHeader title="Conversations" />
+    <div className="h-full overflow-y-auto p-6">
+      <PageHeader title="全部会话" />
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="relative min-w-48 max-w-md flex-1">
+          <Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
+          <Input className="pl-9" placeholder="搜索会话标题或 ID" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </div>
+        {message ? <span className="text-xs text-muted-foreground">{message}</span> : null}
+      </div>
       {loading ? (
-        <div className="py-12 text-center text-sm text-muted-foreground">Loading...</div>
-      ) : items.length === 0 ? (
-        <PageEmpty title="No conversations" description="Start a chat to create one" />
+        <div className="py-12 text-center text-sm text-muted-foreground">加载中…</div>
+      ) : filtered.length === 0 ? (
+        <PageEmpty title="暂无匹配会话" description="开始一次对话或调整搜索关键词" />
       ) : (
         <ResourceGrid>
-          {items.map((item) => (
+          {filtered.map((item) => (
             <div key={item.id} className="rounded-lg border bg-card p-4">
               <div className="flex items-start justify-between gap-3">
                 <button
                   className="text-left font-medium text-primary hover:underline"
                   onClick={() => navigate(`/?conversationId=${encodeURIComponent(item.id)}`)}
                 >
-                  {item.title}
+                  {item.title || "新会话"}
                 </button>
-                <Button variant="ghost" size="icon-sm" onClick={() => remove(item.id)}>
-                  <Trash2 />
+                <Button variant="ghost" size="icon-sm" aria-label="删除会话" onClick={() => void remove(item.id)}>
+                  <Trash2 className="size-4" />
                 </Button>
               </div>
-              <div className="mt-1 text-sm text-muted-foreground">{item.messageCount} messages</div>
+              <div className="mt-1 text-sm text-muted-foreground">{item.messageCount} 条消息</div>
               <div className="mt-1 truncate font-mono text-xs text-muted-foreground">{item.id}</div>
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                <Button size="sm" variant="outline" onClick={() => void rename(item)}>
+                  <Pencil className="size-3.5" />重命名
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => void fork(item)}>
+                  <GitFork className="size-3.5" />分叉
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => void compact(item)}>
+                  <Minimize2 className="size-3.5" />压缩
+                </Button>
+              </div>
             </div>
           ))}
         </ResourceGrid>

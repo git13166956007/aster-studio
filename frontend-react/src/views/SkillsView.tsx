@@ -12,6 +12,37 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 const emptyForm = { id: "", name: "", version: "0.1.0", description: "", content: "", enabled: true };
 
+const STARTER_TEMPLATES = [
+  {
+    id: "enterprise-code-review",
+    name: "代码审查专家",
+    version: "1.0.0",
+    description: "按安全、并发、边界条件与可测试性审阅变更并给出分级建议。",
+    content: "你是资深代码审查专家。审阅变更时请按以下顺序输出：\n1. 关键风险（P0/P1：安全漏洞、越权、并发竞态、数据丢失）\n2. 行为与边界问题\n3. 缺失的自动化测试\n4. 简洁可执行的修复建议（附代码位置）",
+  },
+  {
+    id: "incident-triage",
+    name: "线上故障排障",
+    version: "1.0.0",
+    description: "结构化分析日志、报错堆栈与指标，给出止血步骤和根因假设。",
+    content: "你是 SRE 故障排查助手。收到告警或堆栈时请输出：\n1. 影响范围与现象摘要\n2. Top 3 根因假设及验证命令\n3. 优先止血方案与回滚风险\n4. 事后改进项（监控/测试/限流）",
+  },
+  {
+    id: "prd-spec-review",
+    name: "需求拆解与方案评审",
+    version: "1.0.0",
+    description: "将模糊需求拆解为验收标准、接口变更、风险点与排期阶段。",
+    content: "你是企业架构与产品评审助手。请将需求整理为：\n1. 目标与非目标\n2. 关键流程与异常场景\n3. API / 数据表变更清单\n4. 安全/权限/兼容性风险\n5. 可验证的验收标准",
+  },
+  {
+    id: "data-log-analysis",
+    name: "数据与日志分析",
+    version: "1.0.0",
+    description: "分析 CSV/日志/指标数据，提炼异常波动、分布特征与业务结论。",
+    content: "你是数据分析助手。分析日志或表格数据时请：\n1. 先说明数据范围与缺失项\n2. 给出关键统计与异常峰值\n3. 列出可能原因和进一步核查维度\n4. 禁止编造原始数据中不存在的数值",
+  },
+];
+
 export default function SkillsView() {
   const [items, setItems] = useState<SkillSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -157,6 +188,28 @@ export default function SkillsView() {
         }
       />
       {error ? <div className="mb-3 text-sm text-destructive">{error}</div> : null}
+
+      <div className="mb-6 rounded-lg border bg-card p-4">
+        <div className="mb-2 text-sm font-medium">企业场景模板（一键安装）</div>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {STARTER_TEMPLATES.map((tpl) => (
+            <div key={tpl.id} className="flex flex-col justify-between rounded-md border bg-background p-3">
+              <div>
+                <div className="text-sm font-medium">{tpl.name}</div>
+                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{tpl.description}</p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="mt-3 w-full"
+                onClick={() => void action(() => api.createSkill({ ...tpl, enabled: true }))}
+              >
+                安装模板
+              </Button>
+            </div>
+          ))}
+        </div>
+      </div>
 
       {archive ? <div className="mb-6 space-y-3 rounded-lg border bg-card p-5">
         <div className="font-medium">预览 ZIP：{archive.name}</div>

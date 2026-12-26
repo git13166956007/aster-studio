@@ -18,6 +18,7 @@ import jakarta.servlet.http.HttpServletResponse;
 public final class AdminAuthorizationFilter implements Filter {
     private static final Set<String> ADMIN_GET_PATHS = Set.of(
             "/api/v1/audit",
+            "/api/v1/auth/api-keys",
             "/api/v1/plugins",
             "/api/v1/plugins/details"
     );

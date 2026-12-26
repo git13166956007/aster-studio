@@ -296,7 +296,7 @@ function CopyMessageAction({ content, role }: { content: string; role: "user" | 
 export function ApprovalCard({ toolName, argumentsValue, onRespond }: {
   toolName: string;
   argumentsValue: unknown;
-  onRespond: (approved: boolean) => void;
+  onRespond: (approved: boolean, scope?: "once" | "session" | "always") => void;
 }) {
   return (
     <Item variant="outline" className="mb-4 mr-auto w-full gap-4 rounded-2xl">
@@ -313,12 +313,15 @@ export function ApprovalCard({ toolName, argumentsValue, onRespond }: {
           </ItemDescription>
         </ItemContent>
       </div>
-      <ItemActions className="ml-auto shrink-0">
+      <ItemActions className="ml-auto flex shrink-0 flex-wrap gap-1.5">
         <Button size="sm" variant="outline" className="rounded-full shadow-none" onClick={() => onRespond(false)}>
           拒绝
         </Button>
-        <Button size="sm" className="rounded-full bg-foreground text-background hover:bg-foreground/90" onClick={() => onRespond(true)}>
-          允许执行
+        <Button size="sm" variant="outline" className="rounded-full shadow-none" onClick={() => onRespond(true, "session")}>
+          本会话允许
+        </Button>
+        <Button size="sm" className="rounded-full bg-foreground text-background hover:bg-foreground/90" onClick={() => onRespond(true, "once")}>
+          仅本次允许
         </Button>
       </ItemActions>
     </Item>
@@ -1296,7 +1299,7 @@ export default function ChatView() {
     }
   }
 
-  async function respondApproval(approved: boolean) {
+  async function respondApproval(approved: boolean, scope: "once" | "session" | "always" = "once") {
     if (!approval) return;
     const currentApproval = approval;
     const streamGeneration = conversationGeneration.current;
@@ -1486,6 +1489,7 @@ export default function ChatView() {
           }
         },
         streamController.signal,
+        scope,
       );
       if (conversationGeneration.current !== streamGeneration) return;
       setStatus("ready");

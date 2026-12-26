@@ -3,6 +3,7 @@ package io.github.git13166956007.aster.security;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.List;
 import java.util.Optional;
 
 /** Contract for authenticating an API key to a principal. */
@@ -10,6 +11,14 @@ public interface ApiKeyStore {
     void register(String apiKey, Principal principal);
 
     Optional<Principal> authenticate(String apiKey);
+
+    default List<ApiKeyInfo> listByTenant(String tenantId) {
+        return List.of();
+    }
+
+    default boolean revokeByHash(String tenantId, String keyHash) {
+        return false;
+    }
 
     default boolean userExists(String tenantId, String userId) {
         return true;

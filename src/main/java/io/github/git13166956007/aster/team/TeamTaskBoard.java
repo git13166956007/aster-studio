@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * Manages a team's shared task board: create, claim, complete, and query tasks.
@@ -14,11 +15,22 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class TeamTaskBoard {
     private final String teamId;
     private final TeamMailbox mailbox;
+    private final Consumer<TeamTask> onChange;
     private final ConcurrentHashMap<String, TeamTask> tasks = new ConcurrentHashMap<>();
 
     public TeamTaskBoard(String teamId, TeamMailbox mailbox) {
+        this(teamId, mailbox, null, List.of());
+    }
+
+    public TeamTaskBoard(String teamId, TeamMailbox mailbox, Consumer<TeamTask> onChange, List<TeamTask> initial) {
         this.teamId = teamId;
         this.mailbox = mailbox;
+        this.onChange = onChange;
+        if (initial != null) {
+            for (TeamTask task : initial) {
+                tasks.put(task.id(), task);
+            }
+        }
     }
 
     public String teamId() { return teamId; }
@@ -31,6 +43,7 @@ public final class TeamTaskBoard {
         TeamTask task = new TeamTask(null, teamId, title, description, null,
                 TeamTask.TaskStatus.PENDING, priority, dependsOnTaskId, null, null, null);
         tasks.put(task.id(), task);
+        persist(task);
 
         mailbox.broadcast(teamId, TeamMailbox.Message.broadcast(
                 "system", teamId, "New task: " + title,
@@ -53,6 +66,7 @@ public final class TeamTaskBoard {
         next.ifPresent(task -> {
             TeamTask claimed = task.claimedBy(memberId);
             tasks.put(task.id(), claimed);
+            persist(claimed);
             mailbox.broadcast(teamId, TeamMailbox.Message.broadcast(
                     "system", teamId, "Task claimed",
                     "Task " + task.id() + " claimed by " + memberId));
@@ -70,6 +84,7 @@ public final class TeamTaskBoard {
         TeamTask existing = require(taskId);
         TeamTask completed = existing.withResult(result == null ? "" : result);
         tasks.put(taskId, completed);
+        persist(completed);
 
         mailbox.broadcast(teamId, TeamMailbox.Message.broadcast(
                 "system", teamId, "Task completed: " + existing.title(),
@@ -84,6 +99,7 @@ public final class TeamTaskBoard {
                 existing.assignedTo(), TeamTask.TaskStatus.FAILED, existing.priority(),
                 existing.dependsOnTaskId(), reason, existing.createdAt(), java.time.Instant.now());
         tasks.put(taskId, failed);
+        persist(failed);
 
         mailbox.broadcast(teamId, TeamMailbox.Message.broadcast(
                 "system", teamId, "Task failed: " + existing.title(),
@@ -132,6 +148,11 @@ public final class TeamTaskBoard {
         TeamTask existing = require(taskId);
         TeamTask updated = existing.withStatus(status);
         tasks.put(taskId, updated);
+        persist(updated);
         return updated;
+    }
+
+    private void persist(TeamTask task) {
+        if (onChange != null) onChange.accept(task);
     }
 }

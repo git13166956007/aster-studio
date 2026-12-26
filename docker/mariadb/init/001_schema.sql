@@ -379,3 +379,95 @@ CREATE TABLE IF NOT EXISTS aster_chat_turn (
     UNIQUE KEY uq_aster_chat_turn_request (tenant_id, conversation_id, request_id),
     INDEX idx_aster_chat_turn_run (tenant_id, root_run_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS aster_team (
+    id CHAR(36) NOT NULL PRIMARY KEY,
+    tenant_id VARCHAR(128) NOT NULL DEFAULT 'default',
+    name VARCHAR(255) NOT NULL,
+    description TEXT NOT NULL,
+    goal TEXT NOT NULL,
+    member_profile_ids_json LONGTEXT NOT NULL,
+    allowed_tool_names_json LONGTEXT NOT NULL,
+    skill_ids_json LONGTEXT NOT NULL,
+    max_concurrent_tasks INT NOT NULL DEFAULT 4,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    INDEX idx_aster_team_tenant (tenant_id, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS aster_team_task (
+    id CHAR(36) NOT NULL PRIMARY KEY,
+    tenant_id VARCHAR(128) NOT NULL DEFAULT 'default',
+    team_id CHAR(36) NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    description TEXT NOT NULL,
+    assigned_to VARCHAR(128) NULL,
+    status VARCHAR(32) NOT NULL,
+    priority INT NOT NULL DEFAULT 50,
+    depends_on_task_id CHAR(36) NULL,
+    result_text LONGTEXT NULL,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    INDEX idx_aster_team_task_team (tenant_id, team_id, priority)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS aster_team_message (
+    id CHAR(36) NOT NULL PRIMARY KEY,
+    tenant_id VARCHAR(128) NOT NULL DEFAULT 'default',
+    team_id CHAR(36) NOT NULL,
+    mailbox_key VARCHAR(255) NOT NULL,
+    sender VARCHAR(128) NOT NULL,
+    recipient VARCHAR(255) NOT NULL,
+    subject VARCHAR(255) NOT NULL,
+    content LONGTEXT NOT NULL,
+    sent_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_aster_team_msg_box (tenant_id, team_id, mailbox_key, sent_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS aster_hook_rule (
+    id CHAR(36) NOT NULL PRIMARY KEY,
+    tenant_id VARCHAR(128) NOT NULL DEFAULT 'default',
+    name VARCHAR(255) NOT NULL,
+    event_type VARCHAR(32) NOT NULL,
+    tool_pattern VARCHAR(255) NOT NULL DEFAULT '*',
+    argument_pattern VARCHAR(512) NULL,
+    action_type VARCHAR(32) NOT NULL,
+    target_url VARCHAR(1024) NULL,
+    message TEXT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    INDEX idx_aster_hook_tenant (tenant_id, event_type, enabled)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS aster_webhook_subscription (
+    id CHAR(36) NOT NULL PRIMARY KEY,
+    tenant_id VARCHAR(128) NOT NULL DEFAULT 'default',
+    url VARCHAR(1024) NOT NULL,
+    secret VARCHAR(512) NULL,
+    event_filter VARCHAR(255) NOT NULL DEFAULT '*',
+    channel VARCHAR(32) NOT NULL DEFAULT 'generic',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    max_retries INT NOT NULL DEFAULT 3,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    INDEX idx_aster_webhook_tenant (tenant_id, enabled)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS aster_scheduled_job (
+    id CHAR(36) NOT NULL PRIMARY KEY,
+    tenant_id VARCHAR(128) NOT NULL DEFAULT 'default',
+    name VARCHAR(255) NOT NULL,
+    prompt LONGTEXT NOT NULL,
+    cron_expression VARCHAR(128) NOT NULL,
+    agent_id VARCHAR(128) NULL,
+    model_id VARCHAR(128) NULL,
+    mode VARCHAR(32) NOT NULL DEFAULT 'chat',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    last_run_at TIMESTAMP(3) NULL,
+    last_run_id CHAR(36) NULL,
+    last_status VARCHAR(32) NULL,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    INDEX idx_aster_schedule_tenant (tenant_id, enabled)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

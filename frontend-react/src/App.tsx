@@ -2,8 +2,10 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity,
+  Bell,
   Bot,
   ChevronRight,
+  Clock,
   Cpu,
   Database,
   Folder,
@@ -11,20 +13,24 @@ import {
   Library,
   MessageSquarePlus,
   MoreHorizontal,
+  Package,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   LoaderCircle,
+  ScrollText,
   Server,
   Settings2,
+  ShieldCheck,
   Trash2,
   Users,
   Workflow,
   Wrench,
 } from "lucide-react";
 import { api, type ConversationSummary, type RunSummary, type WorkspaceSummary } from "@/utils/api";
+import { AUTH_REQUIRED_EVENT, getAuthToken, setAuthToken } from "@/utils/auth";
 import { groupWorkspaceConversations } from "@/utils/workspace-conversations";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ConfirmDialog, PromptDialog } from "@/components/ConfirmDialog";
 import ChatView from "@/views/ChatView";
 const PlansView = lazy(() => import("@/views/PlansView"));
 const AgentsView = lazy(() => import("@/views/AgentsView"));
@@ -38,19 +44,31 @@ const WorkspacesView = lazy(() => import("@/views/WorkspacesView"));
 const TeamsView = lazy(() => import("@/views/TeamsView"));
 const RunsView = lazy(() => import("@/views/RunsView"));
 const MetricsView = lazy(() => import("@/views/MetricsView"));
+const AuditView = lazy(() => import("@/views/AuditView"));
+const PluginsView = lazy(() => import("@/views/PluginsView"));
+const SecurityView = lazy(() => import("@/views/SecurityView"));
+const HooksView = lazy(() => import("@/views/HooksView"));
+const WebhooksView = lazy(() => import("@/views/WebhooksView"));
+const SchedulesView = lazy(() => import("@/views/SchedulesView"));
 
 const settings = [
   { to: "/models", label: "模型", icon: Cpu },
   { to: "/tools", label: "工具", icon: Wrench },
   { to: "/mcp", label: "MCP 服务", icon: Server },
   { to: "/skills", label: "Skills", icon: Library },
-  { to: "/agents", label: "Agents", icon: Bot },
+  { to: "/agents", label: "智能体", icon: Bot },
   { to: "/workspaces", label: "工作区", icon: Folder },
-  { to: "/teams", label: "Teams", icon: Users },
+  { to: "/teams", label: "团队协作", icon: Users },
   { to: "/memories", label: "记忆", icon: Database },
   { to: "/plans", label: "计划", icon: Workflow },
+  { to: "/schedules", label: "定时任务", icon: Clock },
   { to: "/runs", label: "运行记录", icon: Activity },
   { to: "/metrics", label: "指标", icon: Gauge },
+  { to: "/hooks", label: "生命周期钩子", icon: ShieldCheck },
+  { to: "/webhooks", label: "通知与 Webhook", icon: Bell },
+  { to: "/plugins", label: "插件管理", icon: Package },
+  { to: "/audit", label: "审计日志", icon: ScrollText },
+  { to: "/security", label: "安全与密钥", icon: ShieldCheck },
 ];
 
 export default function App() {
@@ -69,9 +87,12 @@ export default function App() {
   const [workspaceWritable, setWorkspaceWritable] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ConversationSummary | null>(null);
+  const [authDialogOpen, setAuthDialogOpen] = useState(false);
+  const [authTokenInput, setAuthTokenInput] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia("(max-width: 767px)").matches);
   const settingsRef = useRef<HTMLDivElement>(null);
   const sidebarLoadSequence = useRef(0);
+  const hasActiveRunRef = useRef(false);
   const selectedId = new URLSearchParams(location.search).get("conversationId");
 
   async function loadConversations() {
@@ -79,7 +100,10 @@ export default function App() {
     const [conversationItems, runItems, workspaceItems] = await Promise.allSettled([api.conversations(), api.runs(), api.workspaces()]);
     if (sequence !== sidebarLoadSequence.current) return;
     if (conversationItems.status === "fulfilled") setConversations(conversationItems.value);
-    if (runItems.status === "fulfilled") setRuns(runItems.value);
+    if (runItems.status === "fulfilled") {
+      setRuns(runItems.value);
+      hasActiveRunRef.current = runItems.value.some((r) => r.status === "RUNNING" || r.status === "WAITING_APPROVAL");
+    }
     if (workspaceItems.status === "fulfilled") setWorkspaces(workspaceItems.value);
     setSidebarLoadError(conversationItems.status === "rejected" || workspaceItems.status === "rejected");
   }
@@ -90,13 +114,37 @@ export default function App() {
 
   useEffect(() => {
     const refresh = () => void loadConversations();
+    const onAuthRequired = () => {
+      setAuthTokenInput(getAuthToken());
+      setAuthDialogOpen(true);
+    };
+    let timer: number | undefined;
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (document.visibilityState !== "visible") return;
+      const delay = hasActiveRunRef.current ? 3000 : 30000;
+      timer = window.setTimeout(() => {
+        void loadConversations().finally(schedule);
+      }, delay);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void loadConversations().finally(schedule);
+      } else if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+    };
     window.addEventListener("aster:conversation-updated", refresh);
     window.addEventListener("aster:workspace-updated", refresh);
-    const timer = window.setInterval(refresh, 2000);
+    window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+    document.addEventListener("visibilitychange", onVisibility);
+    schedule();
     return () => {
       window.removeEventListener("aster:conversation-updated", refresh);
       window.removeEventListener("aster:workspace-updated", refresh);
-      window.clearInterval(timer);
+      window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, []);
 
@@ -398,6 +446,22 @@ export default function App() {
         }}
       />
 
+      <PromptDialog
+        open={authDialogOpen}
+        title="需要访问凭据"
+        description="当前后端已启用认证，请输入 API Key 或 OIDC Bearer Token 以继续访问。"
+        placeholder="API Key 或 Bearer Token"
+        inputType="password"
+        value={authTokenInput}
+        onValueChange={setAuthTokenInput}
+        onOpenChange={setAuthDialogOpen}
+        onSubmit={async () => {
+          setAuthToken(authTokenInput);
+          setAuthDialogOpen(false);
+          await loadConversations();
+        }}
+      />
+
       <main className="relative min-w-0 flex-1 overflow-hidden">
         <Suspense fallback={<div className="p-6 text-sm text-slate-500">加载中…</div>}><Routes>
           <Route path="/" element={<ChatView />} />
@@ -413,6 +477,12 @@ export default function App() {
           <Route path="/workspaces" element={<WorkspacesView />} />
           <Route path="/teams" element={<TeamsView />} />
           <Route path="/metrics" element={<MetricsView />} />
+          <Route path="/plugins" element={<PluginsView />} />
+          <Route path="/hooks" element={<HooksView />} />
+          <Route path="/webhooks" element={<WebhooksView />} />
+          <Route path="/schedules" element={<SchedulesView />} />
+          <Route path="/audit" element={<AuditView />} />
+          <Route path="/security" element={<SecurityView />} />
         </Routes></Suspense>
       </main>
     </div>

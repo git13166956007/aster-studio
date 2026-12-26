@@ -64,6 +64,10 @@ aster:
       max-failures: ${ASTER_AUTH_RATE_LIMIT_MAX_FAILURES:10}
       failure-window-seconds: ${ASTER_AUTH_RATE_LIMIT_FAILURE_WINDOW_SECONDS:300}
       block-seconds: ${ASTER_AUTH_RATE_LIMIT_BLOCK_SECONDS:300}
+    api-rate-limit:
+      enabled: ${ASTER_API_RATE_LIMIT_ENABLED:false}
+      max-requests: ${ASTER_API_RATE_LIMIT_MAX_REQUESTS:300}
+      window-seconds: ${ASTER_API_RATE_LIMIT_WINDOW_SECONDS:60}
   agent:
     max-turns: ${ASTER_AGENT_MAX_TURNS:8}
   memory:

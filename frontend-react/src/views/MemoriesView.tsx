@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/PageHeader";
 import { api, type MemoryCharacterPage, type WorkspaceSummary } from "@/utils/api";
@@ -37,7 +38,7 @@ export default function MemoriesView() {
       setDocument(value);
       setContent(value.content);
     } catch (error) {
-      if (request === workspaceRequest.current) setMessage(error instanceof Error ? error.message : "Unable to load MEMORY.md");
+      if (request === workspaceRequest.current) setMessage(error instanceof Error ? error.message : "无法加载工作区 MEMORY.md");
     } finally {
       if (request === workspaceRequest.current) setBusy(false);
     }
@@ -45,7 +46,7 @@ export default function MemoriesView() {
 
   async function save() {
     if (!workspaceId || !document || busy) return;
-    if (content === document.content) { setMessage("No changes"); return; }
+    if (content === document.content) { setMessage("没有修改"); return; }
     const request = ++workspaceRequest.current;
     setBusy(true);
     setMessage("");
@@ -55,17 +56,31 @@ export default function MemoriesView() {
       if (request !== workspaceRequest.current) return;
       setDocument(saved);
       setContent(saved.content);
-      setMessage("Saved");
+      setMessage("工作区记忆已保存");
     } catch (error) {
-      if (request === workspaceRequest.current) setMessage(error instanceof Error ? error.message : "Unable to save MEMORY.md");
+      if (request === workspaceRequest.current) setMessage(error instanceof Error ? error.message : "无法保存工作区 MEMORY.md");
     } finally {
       if (request === workspaceRequest.current) setBusy(false);
     }
   }
 
+  async function reindex() {
+    if (!workspaceId || busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      await api.reindexWorkspaceMemory(workspaceId);
+      setMessage("已从 MEMORY.md 重建索引");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "重建索引失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveUser() {
     if (!userDocument || userBusy) return;
-    if (userContent === userDocument.content) { setMessage("No changes"); return; }
+    if (userContent === userDocument.content) { setMessage("没有修改"); return; }
     const request = ++userRequest.current;
     setUserBusy(true);
     try {
@@ -74,9 +89,9 @@ export default function MemoriesView() {
       if (request !== userRequest.current) return;
       setUserDocument(saved);
       setUserContent(saved.content);
-      setMessage("User memory saved");
+      setMessage("个人记忆已保存");
     } catch (error) {
-      if (request === userRequest.current) setMessage(error instanceof Error ? error.message : "Unable to save user memory");
+      if (request === userRequest.current) setMessage(error instanceof Error ? error.message : "无法保存个人记忆");
     } finally {
       if (request === userRequest.current) setUserBusy(false);
     }
@@ -91,25 +106,25 @@ export default function MemoriesView() {
       setUserDocument(value);
       setUserContent(value.content);
     } catch (error) {
-      if (request === userRequest.current) setMessage(error instanceof Error ? error.message : "Unable to load user memory");
+      if (request === userRequest.current) setMessage(error instanceof Error ? error.message : "无法加载个人记忆");
     } finally {
       if (request === userRequest.current) setUserBusy(false);
     }
   }
 
   return (
-    <div className="p-6">
-      <PageHeader title="Workspace memory" />
+    <div className="h-full overflow-y-auto p-6">
+      <PageHeader title="记忆" />
       <div className="mb-8 rounded-lg border bg-card p-4">
-        <div className="mb-2 flex items-center gap-2">
-          <h2 className="font-medium">Personal memory (shared across your workspaces)</h2>
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <h2 className="font-medium">个人记忆（跨工作空间共享）</h2>
           <Button size="sm" disabled={!userDocument || userBusy || userDocument.content.includes("\r")} onClick={() => void saveUser()}>
-            Save page
+            保存当前页
           </Button>
           <Button size="sm" variant="outline" disabled={!userDocument || userBusy || userDocument.offset <= 0}
-            onClick={() => { if (userDocument && (userContent === userDocument.content || window.confirm("Discard unsaved changes?"))) void loadUser(Math.max(0, userDocument.offset - 4000), userDocument.version); }}>Previous page</Button>
+            onClick={() => { if (userDocument && (userContent === userDocument.content || window.confirm("放弃未保存的修改？"))) void loadUser(Math.max(0, userDocument.offset - 4000), userDocument.version); }}>上一页</Button>
           <Button size="sm" variant="outline" disabled={!userDocument || userBusy || !userDocument.hasMore}
-            onClick={() => { if (userDocument && (userContent === userDocument.content || window.confirm("Discard unsaved changes?"))) void loadUser(userDocument.nextOffset, userDocument.version); }}>Next page</Button>
+            onClick={() => { if (userDocument && (userContent === userDocument.content || window.confirm("放弃未保存的修改？"))) void loadUser(userDocument.nextOffset, userDocument.version); }}>下一页</Button>
         </div>
         <textarea
           className="min-h-36 w-full rounded border bg-background p-2 font-mono text-sm"
@@ -119,9 +134,8 @@ export default function MemoriesView() {
         />
         {userDocument ? (
           <p className="mt-2 text-xs text-muted-foreground">
-            Showing characters {userDocument.offset}-{userDocument.nextOffset} of {userDocument.totalCharacters}.
-            Save page replaces only this range.
-            {userDocument.content.includes("\r") ? " CRLF pages are read-only to preserve line endings." : ""}
+            当前显示第 {userDocument.offset}-{userDocument.nextOffset} 字符，共 {userDocument.totalCharacters} 字符。保存仅替换该范围。
+            {userDocument.content.includes("\r") ? " 包含 CRLF 换行符的页面为只读以保留原始换行。" : ""}
           </p>
         ) : null}
       </div>
@@ -131,7 +145,7 @@ export default function MemoriesView() {
           value={workspaceId}
           disabled={busy}
           onChange={(event) => {
-            if (document && content !== document.content && !window.confirm("Discard unsaved changes?")) return;
+            if (document && content !== document.content && !window.confirm("放弃未保存的修改？")) return;
             setDocument(null);
             setContent("");
             setWorkspaceId(event.target.value);
@@ -143,26 +157,28 @@ export default function MemoriesView() {
           ))}
         </select>
         <Button size="sm" disabled={!document || busy || document.content.includes("\r")} onClick={() => void save()}>
-          Save page
+          保存当前页
+        </Button>
+        <Button size="sm" variant="outline" disabled={!workspaceId || busy} onClick={() => void reindex()}>
+          <RefreshCw className="size-3.5" />重建索引
         </Button>
         <Button size="sm" variant="outline" disabled={!document || busy || document.offset <= 0}
-          onClick={() => { if (document && (content === document.content || window.confirm("Discard unsaved changes?"))) void load(workspaceId, Math.max(0, document.offset - 4000), document.version); }}>Previous page</Button>
+          onClick={() => { if (document && (content === document.content || window.confirm("放弃未保存的修改？"))) void load(workspaceId, Math.max(0, document.offset - 4000), document.version); }}>上一页</Button>
         <Button size="sm" variant="outline" disabled={!document || busy || !document.hasMore}
-          onClick={() => { if (document && (content === document.content || window.confirm("Discard unsaved changes?"))) void load(workspaceId, document.nextOffset, document.version); }}>Next page</Button>
+          onClick={() => { if (document && (content === document.content || window.confirm("放弃未保存的修改？"))) void load(workspaceId, document.nextOffset, document.version); }}>下一页</Button>
         {message ? <span className="text-sm text-muted-foreground">{message}</span> : null}
       </div>
       <textarea
-        className="min-h-[60vh] w-full rounded-lg border bg-background p-3 font-mono text-sm"
+        className="min-h-[55vh] w-full rounded-lg border bg-background p-3 font-mono text-sm"
         value={content}
         disabled={!document || busy || document.content.includes("\r")}
         spellCheck={false}
         onChange={(event) => setContent(event.target.value)}
       />
       {document ? (
-        <p className="mt-2 text-xs text-destructive">
-          Showing characters {document.offset}-{document.nextOffset} of {document.totalCharacters}.
-          Save page only replaces this range and checks the full-document version.
-          {document.content.includes("\r") ? " CRLF pages are read-only to preserve line endings." : ""}
+        <p className="mt-2 text-xs text-muted-foreground">
+          当前显示第 {document.offset}-{document.nextOffset} 字符，共 {document.totalCharacters} 字符。保存仅替换该范围并校验整篇文档版本。
+          {document.content.includes("\r") ? " 包含 CRLF 换行符的页面为只读以保留原始换行。" : ""}
         </p>
       ) : null}
     </div>

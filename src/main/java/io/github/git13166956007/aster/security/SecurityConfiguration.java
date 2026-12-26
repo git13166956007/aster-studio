@@ -128,6 +128,20 @@ public class SecurityConfiguration {
         return registration;
     }
 
+    @Bean
+    public FilterRegistrationBean<ApiRateLimitFilter> apiRateLimitFilter(
+            @Value("${aster.security.api-rate-limit.enabled:false}") boolean enabled,
+            @Value("${aster.security.api-rate-limit.max-requests:300}") int maxRequests,
+            @Value("${aster.security.api-rate-limit.window-seconds:60}") int windowSeconds) {
+        FilterRegistrationBean<ApiRateLimitFilter> registration =
+                new FilterRegistrationBean<>(new ApiRateLimitFilter(
+                        new ApiRateLimiter(Math.max(1, maxRequests), Math.max(1, windowSeconds)),
+                        enabled));
+        registration.addUrlPatterns("/api/v1/*");
+        registration.setOrder(4);
+        return registration;
+    }
+
     private static java.util.Map<String, java.util.Set<String>> parseGroupRoles(String configured) {
         java.util.Map<String, java.util.Set<String>> result = new java.util.LinkedHashMap<String,
                 java.util.Set<String>>();
